@@ -22,6 +22,8 @@ aTrust 的 `auth-info` 查询网关支持的认证域和方式，不执行登录
 
 需要排查资源字段时，可使用 `--resource-debug` 导出省略字段值的结构样本。使用方法见[配置指南](docs/configuration.md)。
 
+使用 `--resource-debug-values` 会将完整资源分支写入状态目录。aTrust 保存为 `resource-values.json`，EC 保存为 `resource-values.xml`。普通 debug 和结构诊断不会启用原值导出。请勿公开包含客户资源信息的文件。
+
 ## 认证与密码
 
 密码通过终端隐藏输入；无人值守时可设置 `auth.secret_file`，由部署方提供只读文件。文件包含一行密码，末尾换行会移除，密码本身的空格会保留。TOTP 种子和证书口令分别用 `totp_secret_file`、`certificate_password_file` 引用。
