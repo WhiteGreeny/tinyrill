@@ -9,3 +9,34 @@ SOCKS5 出站禁用 UDP；tinyrill 只接受 TCP CONNECT。应用直连该入口
 不同客户都含 10.0.0.10 或相同业务域名时，目的地址不足以决定客户。通过独立应用代理、入口或人工 select 组区分；切换选择只影响新连接，应用应断开旧连接后重连。不要把多个客户 DNS 缓存混合，也不要用 failover/url-test 在客户之间自动切换。
 
 规则支持的配置语义参见 [mihomo SOCKS 出站](https://wiki.metacubex.one/config/proxies/socks/) 和 [规则](https://wiki.metacubex.one/config/rules/)。候选版不承诺任意上层 TUN/UDP 行为，实际验收应同时记录上层配置和代理入口。
+
+## IP 可以访问、经 mihomo 却失败
+
+若通过 tinyrill 的 SOCKS5 端口能访问某个 IP，经上层代理访问同一 IP 却收到 `Empty reply from server`，请检查上层代理是否从 DNS 缓存中取出了域名并传给 SOCKS5。分别请求 IP 和域名，可以判断问题是否与解析有关。
+
+先在 Windows PowerShell 使用 **tinyrill 自己的端口**，以同一种 GET 请求比较 IP 和域名；替换为实际目标，避免把 HEAD 和 GET 的差异混入判断：
+
+```powershell
+curl.exe -q --proxy socks5h://127.0.0.1:21080 --noproxy localhost --connect-timeout 10 --max-time 20 -v -o NUL http://10.0.0.10:8080/
+curl.exe -q --proxy socks5h://127.0.0.1:21080 --noproxy localhost --connect-timeout 10 --max-time 20 -v -o NUL http://portal.10.0.0.10.nip.io:8080/
+```
+
+然后用上层代理的端口重复相同请求。普通日志中的 `stage=dns` 表示解析失败，`stage=authorization` 表示授权拒绝，`stage=dial` 表示 VPN 业务连接建立失败。打开客户配置的 `debug: true`，重启该实例，可以看到 SOCKS 收到的域名、HTTP/SOCKS 拨号目标及 DNS 结果来源。上层是否显示请求与其日志级别、连接页面和 DNS 处理有关，不能只凭“没有日志”认定请求没有经过它。
+
+如果已确认目标 IP 属于当前客户且应固定解析，可在 **tinyrill 的客户配置** 中加入：
+
+```yaml
+dns:
+  mode: vpn
+  hosts:
+    "+.10.0.0.10.nip.io": "10.0.0.10"
+```
+
+重启该客户实例后，基域名、`portal.10.0.0.10.nip.io` 和更多层子域名都命中同一 IP；其他 IP 的 nip.io 名称不受影响。单个名称也可用精确键。此配置只负责解析，资源授权和 VPN 通道仍必须允许目标，HTTP Host/TLS 域名保持应用原始值。它不会解析任意 nip.io 文本中的数字，也不会查询公共 DNS。
+
+另一种部署选择是在 **mihomo 的顶层配置** 中合并下面的 `hosts`，并按现有配置管理方式应用；其作用域是上层代理，不能区分使用同名域名的多个客户：
+
+```yaml
+hosts:
+  "+.10.0.0.10.nip.io": 10.0.0.10
+```
