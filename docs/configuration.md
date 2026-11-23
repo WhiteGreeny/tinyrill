@@ -125,7 +125,7 @@ auth:
 | `session.state_dir` | 路径字符串；省略/空字符串时为 YAML 目录下 `state/<id>` | 保存会话、状态及默认验证码/诊断文件；每实例独占。示例显式写 `../state/...`，改 ID 时须同步修改显式路径 |
 | `session.setup_timeout` | 时长；默认 `10m`；`1s`–`24h` | 每次会话认证/初始化的截止时间，也用于 `auth-info` 查询；认证较慢时调整，不是总在线时长 |
 | `session.dial_timeout` | 时长；默认 `15s`；`1s`–`24h` | 业务连接建立及网络栈启动的截止时间，不是已连接业务的空闲断开时间 |
-| `session.reconnect_attempts` | 整数；默认 `3`；0–10 | 进程生命周期内、曾就绪后的会话恢复预算；`0` 关闭自动恢复，不会自动重试首次失败的密码登录，成功恢复后也不重置预算 |
+| `session.reconnect_attempts` | 整数，默认 `3`，范围 0–10 | 每个进程的恢复次数上限，`0` 关闭自动恢复。EC 启动时从旧会话改用保存的密码也计一次。一次断线恢复可先复用会话，再尝试一次密码登录。成功恢复后继续使用剩余次数 |
 
 ### 网关 TLS 身份校验
 
@@ -189,6 +189,8 @@ dns:
 原生密码后端：Windows 当前用户 Credential Manager；macOS CGO 原生 Keychain；Linux 已解锁的 Secret Service，且仅连接本地 Unix D-Bus。服务不可用或锁定时无自动明文降级。age-file 使用 age 标准口令加密，需隐藏输入独立解锁口令，每客户单独 vault_file；不支持多个进程共享一个可写 vault。
 
 认证成功但凭据保存失败时仍可运行，会明确提示未保存。`remember_password: false` 不删除已有条目，`credentials delete` 才删除；`session clear` 单独清除会话复用数据。状态目录和 age 文件由应用收紧为 Unix 0700/0600 或 Windows 当前用户专属 DACL；部署方注入的只读 secret 文件由部署方管理权限，程序只检查类型和大小。
+
+EC 会优先复用会话。若网关明确要求重新认证，或复用旧会话时资源接口返回 HTTP 200 但缺少 `Resource` 根元素，开启 `auth.remember_password: true` 且有恢复次数时，会从配置的网关发起一次新的密码登录。状态流显示 `reconnecting` 和原因 `saved_session_unusable`。网络中断按退避策略恢复，网关拒绝密码时退出 4，短信和验证码仍按 `auth.interactive` 处理。旧会话和新登录都缺少 `Resource` 时保留解析错误，退出 5。
 
 普通图片验证码在终端展示并保存受保护原图；点选验证码使用一次性回环网页，支持清除、刷新及取消。file 模式通过原图和坐标 JSON（如 `[[12,34],[56,78]]`）交互。坐标按原图像素，最多 16 点。后台 `interactive: never` 或无终端遇到人工认证时返回 3，不反复发短信。CAS/OAuth2 链接由用户在浏览器打开，回填受支持流程的响应，终端不会自动执行网关程序。
 

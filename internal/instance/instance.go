@@ -75,8 +75,44 @@ type owner struct {
 	underlay *underlay.Dialer
 }
 
-// Run never resubmits a password during recovery: reconnection uses only the
-// saved session. An invalid session returns to the foreground authentication flow.
+const (
+	retryTransport = "transport_failed"
+	retryLogin     = "saved_session_unusable"
+)
+
+type recovery struct {
+	attempts int
+	reason   string
+}
+
+func sessionEnded(err error) bool {
+	return errors.Is(err, easyconnect.ErrSessionInvalid) || errors.Is(err, easyconnect.ErrSangforShutdown) || errors.Is(err, auth.ErrSessionInvalid)
+}
+
+// A failed resume may use one fresh login within the same recovery. A
+// password attempt that failed before ready must never start another login.
+func (r *recovery) schedule(p configs.Profile, err error, ready, resumed bool) bool {
+	reason := retryTransport
+	if sessionEnded(err) || errors.Is(err, easyconnect.ErrNoResource) {
+		if p.Protocol != "easyconnect" || !p.Auth.RememberPassword || (!ready && !resumed) {
+			return false
+		}
+		reason = retryLogin
+		if !ready && r.reason == retryTransport {
+			r.reason = reason
+			return true
+		}
+	} else if (!ready && r.reason != retryTransport) || !retryable(err) {
+		return false
+	}
+	if r.attempts >= p.Session.ReconnectAttempts {
+		return false
+	}
+	r.attempts++
+	r.reason = reason
+	return true
+}
+
 func Run(ctx context.Context, p configs.Profile, material Material, ui Frontend) error {
 	if err := p.ValidateForRun(); err != nil {
 		return &Failure{2, err}
@@ -101,8 +137,8 @@ func Run(ctx context.Context, p configs.Profile, material Material, ui Frontend)
 		}
 	}
 	emit("idle", "")
-	everReady := false
-	for attempt := 0; ; attempt++ {
+	var retry recovery
+	for {
 		if err := ctx.Err(); err != nil {
 			emit("stopping", "")
 			return nil
@@ -112,9 +148,17 @@ func Run(ctx context.Context, p configs.Profile, material Material, ui Frontend)
 			emit("failed", "state_error")
 			return &Failure{6, err}
 		}
-		if attempt > 0 {
-			emit("reconnecting", "transport_failed")
-			delay := time.Second * time.Duration(1<<min(attempt-1, 5))
+		if retry.reason == retryTransport && len(saved) == 0 && p.Protocol == "easyconnect" && p.Auth.RememberPassword {
+			retry.reason = retryLogin
+		}
+		if retry.reason == retryLogin {
+			// Begin authentication at the configured server, independent of the
+			// cached session's selected line. Replace the snapshot on success.
+			saved = nil
+		}
+		if retry.attempts > 0 {
+			emit("reconnecting", retry.reason)
+			delay := time.Second * time.Duration(1<<min(retry.attempts-1, 5))
 			timer := time.NewTimer(delay + time.Duration(rand.Int64N(int64(delay/4)+1)))
 			select {
 			case <-ctx.Done():
@@ -136,19 +180,24 @@ func Run(ctx context.Context, p configs.Profile, material Material, ui Frontend)
 		handler := ui.Challenge(setupCtx, generation, func(kind string) { emit("waiting_auth", kind) }, func() { emit("authenticating", "") })
 		emit("authenticating", "")
 		save := func(data []byte) error { return directory.SaveSession(binding, data) }
-		err = connection.setup(setupCtx, p, material, policy, saved, everReady, ui.Password, handler, save, ui.ResourceDiagnostics(), authDiagnostics)
+		resumed := len(saved) > 0
+		password := func(ctx context.Context) (string, error) {
+			resumed = false // Multi-line setup can switch from a cached session to a new login.
+			return ui.Password(ctx)
+		}
+		err = connection.setup(setupCtx, p, material, policy, saved, retry.reason, password, handler, save, ui.ResourceDiagnostics(), authDiagnostics)
 		cancel()
 		if err == nil {
 			err = connection.start(ctx, p)
-			if err == nil {
-				everReady = true
-				ui.Authenticated(ctx)
-				emit("ready", "")
-				ips, _ := connection.client.IPResources()
-				domains, _ := connection.client.DomainResources()
-				ui.Resources(generation, ips, domains)
-				err = connection.wait(ctx)
-			}
+		}
+		ready := err == nil
+		if ready {
+			ui.Authenticated(ctx)
+			emit("ready", "")
+			ips, _ := connection.client.IPResources()
+			domains, _ := connection.client.DomainResources()
+			ui.Resources(generation, ips, domains)
+			err = connection.wait(ctx)
 		}
 		err = connection.failureCause(err)
 		connection.close()
@@ -156,24 +205,29 @@ func Run(ctx context.Context, p configs.Profile, material Material, ui Frontend)
 			emit("stopping", "")
 			return nil
 		}
-		if errors.Is(err, terminal.ErrInteractionRequired) || errors.Is(err, auth.ErrSessionInvalid) || errors.Is(err, easyconnect.ErrSangforShutdown) {
-			if !errors.Is(err, terminal.ErrInteractionRequired) {
-				_ = directory.ClearSession()
+		if sessionEnded(err) {
+			if clearErr := directory.ClearSession(); clearErr != nil {
+				emit("failed", "state_error")
+				return &Failure{6, clearErr}
 			}
+		}
+		if !errors.Is(err, terminal.ErrInteractionRequired) && retry.schedule(p, err, ready, resumed) {
+			log.Printf("[%s] Reconnecting (%s): %v", p.ID, retry.reason, err)
+			continue
+		}
+		if errors.Is(err, terminal.ErrInteractionRequired) || sessionEnded(err) {
 			emit("waiting_auth", "authentication_required")
 			return &Failure{3, err}
 		}
-		if !everReady || !retryable(err) || attempt >= p.Session.ReconnectAttempts {
-			code := 5
-			if errors.Is(err, client.ErrAuthenticationRejected) {
-				code = 4
-			}
-			if errors.Is(err, credentials.ErrUnavailable) || errors.Is(err, credentials.ErrLocked) || errors.Is(err, credentials.ErrBinding) || errors.Is(err, credentials.ErrDecrypt) {
-				code = 6
-			}
-			emit("failed", "connection_failed")
-			return &Failure{code, err}
+		code := 5
+		if errors.Is(err, client.ErrAuthenticationRejected) {
+			code = 4
 		}
+		if errors.Is(err, credentials.ErrUnavailable) || errors.Is(err, credentials.ErrLocked) || errors.Is(err, credentials.ErrBinding) || errors.Is(err, credentials.ErrDecrypt) {
+			code = 6
+		}
+		emit("failed", "connection_failed")
+		return &Failure{code, err}
 	}
 }
 
@@ -188,7 +242,7 @@ func retryable(err error) bool {
 	return !errors.As(err, &verification) && !errors.As(err, &unknown) && !errors.As(err, &hostname)
 }
 
-func (o *owner) setup(ctx context.Context, p configs.Profile, material Material, policy *tlspolicy.Policy, saved []byte, resumeOnly bool, password func(context.Context) (string, error), handler authchallenge.Handler, save func([]byte) error, resourceDiagnostics resourcediag.Observer, authDiagnostics authdiag.Observer) error {
+func (o *owner) setup(ctx context.Context, p configs.Profile, material Material, policy *tlspolicy.Policy, saved []byte, retryReason string, password func(context.Context) (string, error), handler authchallenge.Handler, save func([]byte) error, resourceDiagnostics resourcediag.Observer, authDiagnostics authdiag.Observer) error {
 	var err error
 	o.underlay, err = underlay.New(underlay.Options{AutoDetect: false})
 	if err != nil {
@@ -209,14 +263,14 @@ func (o *owner) setup(ctx context.Context, p configs.Profile, material Material,
 				return err
 			}
 		}
-		if resumeOnly && snapshot.SessionID == "" {
+		if retryReason == retryTransport && snapshot.SessionID == "" {
 			return terminal.ErrInteractionRequired
 		}
 		var provider func(context.Context) (string, error)
 		if p.Auth.Method == "password" {
 			provider = password
 		}
-		ec := easyconnect.NewClient(easyconnect.Options{Server: server, TLSPolicy: policy, AllowLegacyTLS: p.EasyConnect.AllowLegacyTLS, UnderlayDialer: o.underlay, SessionID: snapshot.SessionID, TestMultiLine: p.EasyConnect.MultiLine && !resumeOnly, Auth: easyconnect.AuthOptions{Username: p.Auth.Username, PasswordProvider: provider, TOTPSecret: material.TOTP, Certificate: material.Certificate, Diagnostics: authDiagnostics}, Resources: easyconnect.ResourceOptions{Fetch: true, IncludeDomains: true, Diagnostics: resourceDiagnostics}, ChallengeHandler: handler})
+		ec := easyconnect.NewClient(easyconnect.Options{Server: server, TLSPolicy: policy, AllowLegacyTLS: p.EasyConnect.AllowLegacyTLS, UnderlayDialer: o.underlay, SessionID: snapshot.SessionID, TestMultiLine: p.EasyConnect.MultiLine && retryReason == "", Auth: easyconnect.AuthOptions{Username: p.Auth.Username, PasswordProvider: provider, TOTPSecret: material.TOTP, Certificate: material.Certificate, Diagnostics: authDiagnostics}, Resources: easyconnect.ResourceOptions{Fetch: true, IncludeDomains: true, Diagnostics: resourceDiagnostics}, ChallengeHandler: handler})
 		o.client = ec
 		if err := ec.SetupContext(ctx); err != nil {
 			return err
@@ -230,7 +284,7 @@ func (o *owner) setup(ctx context.Context, p configs.Profile, material Material,
 		at := atrust.NewClient(atrust.ClientOptions{TLSPolicy: policy, UnderlayDialer: o.underlay, ResourceDiagnostics: resourceDiagnostics, AuthDiagnostics: authDiagnostics, Session: atrust.SessionOptions{Username: p.Auth.Username, MACAddresses: p.ATrust.MACAddresses}})
 		o.client = at
 		var method auth.LoginMethod
-		if !resumeOnly {
+		if retryReason == "" {
 			switch p.Auth.Method {
 			case "password":
 				method = auth.PasswordLogin{Username: p.Auth.Username, Domain: p.Auth.Domain, PasswordProvider: password}

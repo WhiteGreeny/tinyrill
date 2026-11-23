@@ -2,6 +2,7 @@ package easyconnect
 
 import (
 	"crypto/tls"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -247,5 +248,26 @@ func TestKeepAliveReportsRepeatedFailure(t *testing.T) {
 	case <-done:
 	case <-time.After(time.Second):
 		t.Fatal("keepalive did not stop")
+	}
+}
+
+func TestKeepAliveReportsRejectedSessionOnFirstTick(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer server.Close()
+	c := NewClient(Options{Server: strings.TrimPrefix(server.URL, "https://"), SessionID: "test"})
+	c.httpClient = server.Client()
+	defer c.Close()
+	ticks := make(chan time.Time, 1)
+	ticks <- time.Now()
+	go c.runSessionKeepAlive(ticks, time.Second)
+	select {
+	case err := <-c.Errors():
+		if !errors.Is(err, ErrSessionInvalid) {
+			t.Fatalf("keepalive rejection: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("expired session was not reported to the instance")
 	}
 }

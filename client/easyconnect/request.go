@@ -25,6 +25,7 @@ import (
 
 	"github.com/mythologyli/zju-connect/client"
 	"github.com/mythologyli/zju-connect/client/authchallenge"
+	"github.com/mythologyli/zju-connect/internal/authdiag"
 	"github.com/mythologyli/zju-connect/log"
 	"github.com/pquerna/otp/totp"
 	utls "github.com/refraction-networking/utls"
@@ -34,6 +35,23 @@ var errSMSRequired = errors.New("SMS code required")
 var errTOTPRequired = errors.New("TOTP required")
 var errCertRequired = errors.New("cert required")
 var errNotFound = errors.New("not found")
+
+var ErrSessionInvalid = errors.New("EasyConnect gateway requires a new session")
+
+// These endpoints are only expected after an authentication redirect when
+// the original request was for resources or a session keepalive.
+func sessionResponseError(resp *http.Response) error {
+	if resp.StatusCode == http.StatusUnauthorized {
+		return fmt.Errorf("HTTP %d: %w", resp.StatusCode, ErrSessionInvalid)
+	}
+	if resp.StatusCode == http.StatusOK && resp.Request != nil {
+		switch resp.Request.URL.Path {
+		case "/por/login.csp", "/por/login_auth.csp", "/por/login_psw.csp":
+			return fmt.Errorf("redirected to login: %w", ErrSessionInvalid)
+		}
+	}
+	return nil
+}
 
 func (c *Client) requestTwfID(graphCodeFile string) error {
 	err := c.loginAuthAndPsw(graphCodeFile)
@@ -538,6 +556,9 @@ func (c *Client) requestUpdateSession(ctx context.Context) error {
 		_ = Body.Close()
 	}(resp.Body)
 
+	if err := sessionResponseError(resp); err != nil {
+		return fmt.Errorf("update_session: %w", err)
+	}
 	if resp.StatusCode != http.StatusOK {
 		if resp.StatusCode == http.StatusNotFound {
 			return errNotFound
@@ -565,31 +586,78 @@ func (c *Client) requestUpdateSession(ctx context.Context) error {
 	return nil
 }
 
-func (c *Client) requestResources() (string, error) {
-	addr := "https://" + c.server + "/por/rclist.csp"
+func (c *Client) loadResources() error {
+	const path = "/por/rclist.csp"
+	addr := "https://" + c.server + path
 	log.Printf("Request: %s", addr)
 
+	// The resource body can contain private network and SSO data. Report
+	// only the status and a fixed outcome, even for an unexpected response.
+	event := authdiag.Event{Endpoint: path, Outcome: "request_failed"}
+	if c.authDiagnostics != nil {
+		defer func() {
+			event.At = time.Now().UTC()
+			c.authDiagnostics(event)
+		}()
+	}
 	req, err := http.NewRequestWithContext(c.lifecycleCtx, http.MethodGet, addr, nil)
 	if err != nil {
-		return "", err
+		return fmt.Errorf("request resources: %w", err)
 	}
 	req.Header.Set("Cookie", "TWFID="+c.twfID)
 
 	resp, err := c.do(req)
 	if err != nil {
-		return "", err
+		return fmt.Errorf("request resources: %w", err)
 	}
-
-	var buf bytes.Buffer
-	_, err = io.Copy(&buf, resp.Body)
+	defer resp.Body.Close()
+	event.HTTPStatus = resp.StatusCode
+	if err := sessionResponseError(resp); err != nil {
+		event.Outcome = "session_rejected"
+		return fmt.Errorf("request resources: %w", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		event.Outcome = "http_error"
+		return fmt.Errorf("request resources: HTTP %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return "", err
+		return fmt.Errorf("request resources: %w", err)
 	}
-	defer func(Body io.ReadCloser) {
-		_ = Body.Close()
-	}(resp.Body)
+	if err := c.parseResources(string(body)); err != nil {
+		event.Outcome = "invalid_resources"
+		if errors.Is(err, ErrNoResource) {
+			event.Outcome = "missing_resource"
+		}
+		if c.authDiagnostics != nil {
+			event.Format = resourceResponseFormat(body)
+		}
+		return fmt.Errorf("parse resources: %w", err)
+	}
+	event.Outcome = "resources_received"
+	return nil
+}
 
-	return buf.String(), nil
+// Classify only a short prefix of an unexpected response. Even its root
+// name can be customer data, so only fixed labels may leave this function.
+func resourceResponseFormat(body []byte) string {
+	decoder := xml.NewDecoder(bytes.NewReader(body[:min(len(body), 4096)]))
+	for {
+		token, err := decoder.Token()
+		if err != nil {
+			return "unknown"
+		}
+		if root, ok := token.(xml.StartElement); ok {
+			switch strings.ToLower(root.Name.Local) {
+			case "auth":
+				return "auth_xml"
+			case "html":
+				return "html"
+			default:
+				return "other_xml"
+			}
+		}
+	}
 }
 
 func (c *Client) requestToken() error {

@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -270,15 +269,8 @@ func (c *Client) SetupContext(ctx context.Context) error {
 
 	// Then we get the resources from server
 	if c.parseResource {
-		resources, err := c.requestResources()
-		if err != nil {
-			return fmt.Errorf("request resources: %w", err)
-		} else {
-			// Parse the resources
-			err = c.parseResources(resources)
-			if err != nil {
-				return fmt.Errorf("parse resources: %w", err)
-			}
+		if err := c.loadResources(); err != nil {
+			return err
 		}
 	}
 
@@ -395,7 +387,7 @@ func (c *Client) runSessionKeepAlive(ticks <-chan time.Time, requestTimeout time
 				}
 				log.Printf("update_session keepalive failed: %v", err)
 				failures++
-				if failures >= 3 {
+				if errors.Is(err, ErrSessionInvalid) || failures >= 3 {
 					select {
 					case c.failures <- err:
 					default:

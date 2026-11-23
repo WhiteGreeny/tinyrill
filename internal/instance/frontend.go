@@ -21,23 +21,23 @@ import (
 // CLIFrontend owns only foreground interaction and the optional password store.
 // Secret-store reads are delayed until the server actually requires a password.
 type CLIFrontend struct {
-	Profile               configs.Profile
-	Output, Diagnostic    io.Writer
-	ResourceMode          string
-	DebugResources        bool
-	DebugResourceValues   bool
-	DebugAuth             bool
-	Version, Commit       string
-	authMu                sync.Mutex
-	authReport            *authDiagnosticReport
-	authNotice            bool
-	authWriteFailed       bool
-	store                 *credentials.Store
-	password              string
-	loaded, authenticated bool
-	waiting               func(string)
-	resumed               func()
-	Prompt                credentials.Prompt
+	Profile             configs.Profile
+	Output, Diagnostic  io.Writer
+	ResourceMode        string
+	DebugResources      bool
+	DebugResourceValues bool
+	DebugAuth           bool
+	Version, Commit     string
+	authMu              sync.Mutex
+	authReport          *authDiagnosticReport
+	authNotice          bool
+	authWriteFailed     bool
+	store               *credentials.Store
+	password            string
+	savePassword        bool
+	waiting             func(string)
+	resumed             func()
+	Prompt              credentials.Prompt
 }
 
 func (f *CLIFrontend) Status(s Status) {
@@ -67,17 +67,21 @@ func (f *CLIFrontend) prompt(ctx context.Context, label string) (string, error) 
 }
 
 func (f *CLIFrontend) Password(ctx context.Context) (string, error) {
-	if f.loaded {
+	if f.password != "" {
 		return f.password, nil
 	}
 	var password string
 	var err error
+	fromStore := false
 	if f.Profile.Auth.SecretFile != "" {
 		password, err = ReadSecret(f.Profile.Auth.SecretFile)
 	} else if f.Profile.Auth.RememberPassword {
-		f.store, err = credentials.New(f.Profile, f.prompt)
+		if f.store == nil {
+			f.store, err = credentials.New(f.Profile, f.prompt)
+		}
 		if err == nil {
 			password, err = f.store.Get(ctx)
+			fromStore = err == nil
 		}
 		if errors.Is(err, credentials.ErrNotFound) {
 			err = nil
@@ -101,7 +105,8 @@ func (f *CLIFrontend) Password(ctx context.Context) (string, error) {
 	if password == "" || len(password) > 4096 {
 		return "", errors.New("password must contain 1–4096 bytes")
 	}
-	f.password, f.loaded = password, true
+	f.password = password
+	f.savePassword = f.Profile.Auth.RememberPassword && !fromStore
 	return password, nil
 }
 
@@ -115,11 +120,7 @@ func (f *CLIFrontend) Challenge(ctx context.Context, generation uint64, waiting 
 }
 
 func (f *CLIFrontend) Authenticated(ctx context.Context) {
-	if f.authenticated {
-		return
-	}
-	f.authenticated = true
-	if f.Profile.Auth.RememberPassword && f.loaded {
+	if f.savePassword {
 		if f.store == nil {
 			f.store, _ = credentials.New(f.Profile, f.prompt)
 		}
@@ -128,6 +129,7 @@ func (f *CLIFrontend) Authenticated(ctx context.Context) {
 		}
 	}
 	f.password = ""
+	f.savePassword = false
 }
 func (f *CLIFrontend) Close() {
 	f.password = ""

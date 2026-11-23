@@ -100,6 +100,8 @@ dns:
 | `atrust.session_refresh` / `atrust.nodes_refresh` | `30m` / `5m`；通常不改 |
 | `debug` | `false`；普通失败日志和授权资源展示已可用 |
 
+EC 开启记住密码且有剩余恢复次数时，网关结束会话，或启动、重连时旧会话取不到 `Resource` 根元素，都会触发一次新的密码登录。终端状态流会显示 `reconnecting` 和原因 `saved_session_unusable`。密码被拒绝时退出 4，需要验证码时按交互配置处理。
+
 时间字段使用 `15s`、`5m` 等带单位值，允许 `1s`–`24h`；`dns.ttl` 单独使用 1–86400 的整数秒。布尔写 `true/false`，用户名/手机号建议加引号。Windows 路径可写 `C:/vpn/ca.pem` 或单引号 `'C:\vpn\ca.pem'`。不支持 `${VAR}` 展开、未知字段、重复键和 YAML 锚点/别名。
 
 不用的字段直接省略，不要留空的 `auth:`、`dns:` 或 `hosts:`。显式空值不一定等于省略：`listen.http: ""` 会关闭 HTTP 入口，而省略则启用默认地址；至少保留一个代理入口。原生代理没有用户名/密码认证，通常只监听本机。
@@ -114,7 +116,9 @@ dns:
 
 认证失败、疑似密码过期或强制改密时，可使用 `tinyrill run --config customer.yaml --auth-debug`（Windows 为 `.\tinyrill.exe`）。这是独立命令行开关，默认关闭，无需修改 YAML 或开启普通 debug。终端会提示状态目录中 `auth-debug.json` 的实际路径，失败前收到的认证响应也会留下诊断。
 
-文件保留最近 64 次认证请求的接口路径、HTTP 状态、返回码、后续认证服务、有限字段结构和固定关键词线索，不保存请求正文、头、密码、Cookie、票据、令牌或网关提示原文。它不自动判定密码过期，也不实现改密。问题出现后先复制文件，检查 `started_at` / `updated_at` 和程序版本，人工复核字段名/服务名后提供给维护者；不需要配置、会话文件、凭据库或完整终端日志。下一次带开关启动会覆盖报告；去掉开关不更新也不删除旧文件。写入失败会提示，截断见 `truncated` / `dropped_events`。详细范围见验证附件的 `docs/auth-diagnostics.md`。
+排查 EC 定时退出时，PowerShell 可以运行 `.\tinyrill.exe run --config .\customer.yaml --auth-debug --resources none | Tee-Object -FilePath .\ec-status.jsonl`。保持运行到出现异常，在下次诊断启动前复制 `auth-debug.json` 和状态流。资源请求事件只保存 HTTP 状态、固定结果与异常响应类型。
+
+文件保留最近 64 个事件。认证响应可记录接口路径、HTTP 状态、返回码、后续认证服务、有限字段结构和固定关键词线索，不保存请求正文、头、密码、Cookie、票据、令牌或网关提示原文。它不自动判定密码过期，也不实现改密。问题出现后先复制文件，检查 `started_at` / `updated_at` 和程序版本，人工复核字段名/服务名后提供给维护者；不需要配置、会话文件、凭据库或完整终端日志。下一次带开关启动会覆盖报告；去掉开关不更新也不删除旧文件。写入失败会提示，截断见 `truncated` / `dropped_events`。详细范围见验证附件的 `docs/auth-diagnostics.md`。
 
 连接就绪后默认显示最多 20 条授权资源。运行时添加 `--resources full` 显示全部，`--resources none` 隐藏；这些是命令行选项，不是 YAML 字段。`RESOURCE` 列分别显示 aTrust 应用名称/描述、分组名称/描述，以及 EC 名称/备注，名称为空也会保留非空描述。列表说明授权范围，没有主动探测业务可达性。
 

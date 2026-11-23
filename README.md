@@ -43,7 +43,7 @@ tinyrill session clear --config customer.yaml
 
 凭据命令不会输出密码。忘记密码与清除会话是两个独立操作。保存记录绑定客户、协议、服务器、域和账户，换服务器或账户不会自动复用旧密码。自动保存发生在认证完成之后。
 
-普通图片验证码支持 ANSI 彩色显示及 iTerm 内联图片，同时写入受保护的原图。点选验证码通过终端提供的一次性本机链接操作；可配置 `captcha_mode: file` 和 `captcha_file` 使用原图加离线坐标 JSON。后台遇到人工挑战返回 `waiting_auth`；重连只尝试已有会话，不自动反复提交密码或发送短信。
+普通图片验证码支持 ANSI 彩色显示及 iTerm 内联图片，同时写入受保护的原图。点选验证码通过终端提供的一次性本机链接操作，也可配置 `captcha_mode: file` 和 `captcha_file` 使用原图加离线坐标 JSON。EC 开启 `auth.remember_password` 并保留重连次数时，若网关结束会话，或复用旧会话时资源响应缺少 `Resource`，会用保存的密码重新登录一次。密码被拒绝时退出，后台遇到人工挑战返回 `waiting_auth`。断线日志采集见[认证阶段诊断](docs/auth-diagnostics.md)。
 
 ## 网络和 TLS
 

@@ -13,6 +13,10 @@ import (
 	"inet.af/netaddr"
 )
 
+// ErrNoResource means the response had no Resource root. It can occur when
+// resuming an expired session, but does not establish why the gateway sent it.
+var ErrNoResource = errors.New("no Resource element found")
+
 func (c *Client) parseLineListFromConfig(config string) error {
 	if err := bounded.XML(config); err != nil {
 		return err
@@ -82,11 +86,13 @@ func (c *Client) parseResources(resources string) error {
 		return err
 	}
 
+	root := doc.SelectElement("Resource")
+	if root == nil {
+		return ErrNoResource
+	}
 	c.tcpTunnelOnly = false
-	if root := doc.SelectElement("Resource"); root != nil {
-		if other := root.SelectElement("Other"); other != nil {
-			c.tcpTunnelOnly = other.SelectAttrValue("allocateVip", "") == "0"
-		}
+	if other := root.SelectElement("Other"); other != nil {
+		c.tcpTunnelOnly = other.SelectAttrValue("allocateVip", "") == "0"
 	}
 
 	ipSetBuilder := netaddr.IPSetBuilder{}
@@ -94,10 +100,6 @@ func (c *Client) parseResources(resources string) error {
 	c.domainResources = make(client.DomainResources)
 	c.dnsResource = make(map[string][]net.IP)
 
-	root := doc.SelectElement("Resource")
-	if root == nil {
-		return errors.New("no Resource element found")
-	}
 	element := root.SelectElement("Rcs")
 	c.resourceDiagnostics.EasyConnect(element)
 	if element == nil {

@@ -28,6 +28,18 @@ Linux：
 
 不需要提供 YAML、密码、验证码、`session.json`、凭据库或完整终端输出。普通启动不会生成、修改或删除旧诊断文件；排查完成后去掉开关，旧文件可自行删除。若出现 `Unable to save authentication diagnostic`，文件可能未更新，应先检查状态目录权限与空间。
 
+### EC 运行一段时间后退出
+
+在平常运行的目录执行下面的 PowerShell 命令，将配置路径换成自己的。让进程运行到断线，或在旧会话仍存在时复现启动失败。
+
+```powershell
+.\tinyrill.exe run --config .\customer.yaml --auth-debug --resources none | Tee-Object -FilePath .\ec-status.jsonl
+```
+
+`ec-status.jsonl` 记录每一代连接的状态与时间，交互提示仍显示在终端。断线后先复制终端提示路径下的 `auth-debug.json`，连同状态流末尾和终端最后一行错误提供给维护者。查看 `/por/update_session.csp` 了解断线前的保活响应，查看 `/por/rclist.csp` 了解恢复时的资源响应。`missing_resource` 表示 HTTP 200 响应缺少 `Resource` 根元素，`format` 可以区分认证 XML、HTML 或其他结构。是否过期仍需结合保活、重新登录结果和网关记录判断。
+
+使用旧程序临时恢复时，先留存诊断。实例退出后执行 `.\tinyrill.exe session clear --config .\customer.yaml`，再运行原来的 `run` 命令，即可用该客户已保存的密码重新认证。
+
 ## 记录范围
 
 | 内容 | 行为 |
@@ -43,10 +55,10 @@ Linux：
 
 保留的字段名、服务标识及时间仍应人工复核。即使网关把密码或令牌回显在普通 `message` 中，原文也不会进入报告。结构与关键词可能仍不足以确认所有网关版本的改密流程；维护者将依据真实样本判断是否需要进一步采集，不能仅凭字段名或关键词认定过期。
 
-EC 覆盖登录初始化、密码、短信、动态口令、证书与 `update_session`；aTrust 覆盖认证配置、密码、多因素、设备绑定、CAS/OAuth2 回调结果与认证/在线状态检查。不抓取外部身份提供方网页、图片验证码、完整资源列表、业务流量或 TLS 密钥，也不增加网络请求。
+EC 覆盖登录初始化、密码、短信、动态口令、证书与 `update_session`。资源接口 `/por/rclist.csp` 只记录 HTTP 状态和固定结果，解析失败时用固定标签标记响应类型。aTrust 覆盖认证配置、密码、多因素、设备绑定、CAS/OAuth2 回调结果与认证/在线状态检查。不抓取外部身份提供方网页、图片验证码、完整资源列表、业务流量或 TLS 密钥，也不增加网络请求。
 
 ## 文件边界
 
 每个客户独立保存；状态目录锁获取成功后才创建报告。文件使用 Unix 0600 / Windows 当前用户专属 DACL 并原子替换，与 stdout 的 JSON 状态流分开。写入失败只提示，不改变登录结果。
 
-只保留本次运行最近 **64 个认证请求事件**，丢弃计数见 `dropped_events`。单个响应最多检查 128 KiB，超过则只记 `body_too_large`；最多 128 个字段、12 层、1,024 个遍历节点，JSON 数组最多 4 项，XML 单节点文本最多 4,096 字节。达到边界标记 `truncated`；异常/动态字段名被过滤时标记 `filtered_names`。截断或缺少字段不代表网关未返回该信息。
+只保留本次运行最近 **64 个事件**，包括保活和 EC 资源请求。丢弃计数见 `dropped_events`。单个认证响应最多检查 128 KiB，超过则只记 `body_too_large`；最多 128 个字段、12 层、1,024 个遍历节点，JSON 数组最多 4 项，XML 单节点文本最多 4,096 字节。达到边界标记 `truncated`；异常/动态字段名被过滤时标记 `filtered_names`。截断或缺少字段不代表网关未返回该信息。
