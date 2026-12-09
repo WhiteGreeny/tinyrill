@@ -73,6 +73,54 @@ func TestOpenVPNAuthenticationAndConflicts(t *testing.T) {
 	}
 }
 
+func TestOpenVPNInsecureOverride(t *testing.T) {
+	for _, tc := range []struct {
+		name, ovpn, yaml, wantProfile string
+	}{
+		{"default", "", "", "default"},
+		{"ovpn compatibility", "tls-cert-profile insecure\n", "", "insecure"},
+		{"YAML enables compatibility", "", "openvpn:\n  insecure: true\n", "insecure"},
+		{"YAML selects default", "", "openvpn:\n  insecure: false\n", "default"},
+		{"both enable compatibility", "tls-cert-profile insecure\n", "openvpn:\n  insecure: true\n", "insecure"},
+		{"YAML disables ovpn compatibility", "tls-cert-profile insecure\n", "openvpn:\n  insecure: false\n", "default"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base := openVPNFixture(t, tc.ovpn)
+			p, err := ParseProfile([]byte("schema_version: 1\nid: test\nmode: openvpn\novpn_file: vpn.ovpn\n"+tc.yaml), base)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := p.ValidateForRun(); err != nil {
+				t.Fatal(err)
+			}
+			if got := p.OpenVPN.TLSCertProfile(); got != tc.wantProfile {
+				t.Fatalf("TLS profile = %q, want %q", got, tc.wantProfile)
+			}
+			if (p.OpenVPNOptions.Insecure == nil) != (tc.yaml == "") || p.TLS.Mode != "verify" {
+				t.Fatal("optional OpenVPN policy was lost or changed the shared TLS policy")
+			}
+		})
+	}
+}
+
+func TestOpenVPNInsecureRequiresBooleanAndOpenVPNMode(t *testing.T) {
+	base := openVPNFixture(t, "")
+	profile := "schema_version: 1\nid: test\nmode: openvpn\novpn_file: vpn.ovpn\nopenvpn:\n  insecure: "
+	for _, value := range []string{"\"true\"", "1", "null", "", "[]", "{}"} {
+		if _, err := ParseProfile([]byte(profile+value+"\n"), base); err == nil {
+			t.Fatalf("non-boolean insecure value accepted: %q", value)
+		}
+	}
+	for _, protocol := range []string{"easyconnect", "atrust"} {
+		for _, value := range []string{"true", "false"} {
+			content := "schema_version: 1\nid: test\nmode: " + protocol + "\nserver: vpn.example\nauth:\n  username: alice\nopenvpn:\n  insecure: " + value + "\n"
+			if _, err := ParseProfile([]byte(content), base); err == nil || !strings.Contains(err.Error(), "openvpn.insecure requires mode/protocol openvpn") {
+				t.Fatalf("OpenVPN setting in %s mode: %v", protocol, err)
+			}
+		}
+	}
+}
+
 func TestModeAliasPreservesLegacyConfiguration(t *testing.T) {
 	base := "schema_version: 1\nid: test\nmode: easyconnect\nserver: vpn.example\nauth:\n  username: alice\n"
 	p, err := ParseProfile([]byte(base), t.TempDir())

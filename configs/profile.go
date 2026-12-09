@@ -24,22 +24,23 @@ const MaxConfigBytes = 64 << 10
 
 // Profile is the public versioned schema. Secrets have file references only.
 type Profile struct {
-	SchemaVersion int              `yaml:"schema_version"`
-	ID            string           `yaml:"id"`
-	Protocol      string           `yaml:"protocol"`
-	Mode          string           `yaml:"mode"`
-	OVPNFile      string           `yaml:"ovpn_file"`
-	OpenVPN       *openvpn.Profile `yaml:"-" json:"-"`
-	Server        string           `yaml:"server"`
-	Auth          Auth             `yaml:"auth"`
-	Credentials   Credentials      `yaml:"credentials"`
-	Listen        Listen           `yaml:"listen"`
-	DNS           DNS              `yaml:"dns"`
-	Session       Session          `yaml:"session"`
-	TLS           TLS              `yaml:"tls"`
-	EasyConnect   EasyConnect      `yaml:"easyconnect"`
-	ATrust        ATrust           `yaml:"atrust"`
-	Debug         bool             `yaml:"debug"`
+	SchemaVersion  int              `yaml:"schema_version"`
+	ID             string           `yaml:"id"`
+	Protocol       string           `yaml:"protocol"`
+	Mode           string           `yaml:"mode"`
+	OVPNFile       string           `yaml:"ovpn_file"`
+	OpenVPN        *openvpn.Profile `yaml:"-" json:"-"`
+	OpenVPNOptions OpenVPNOptions   `yaml:"openvpn"`
+	Server         string           `yaml:"server"`
+	Auth           Auth             `yaml:"auth"`
+	Credentials    Credentials      `yaml:"credentials"`
+	Listen         Listen           `yaml:"listen"`
+	DNS            DNS              `yaml:"dns"`
+	Session        Session          `yaml:"session"`
+	TLS            TLS              `yaml:"tls"`
+	EasyConnect    EasyConnect      `yaml:"easyconnect"`
+	ATrust         ATrust           `yaml:"atrust"`
+	Debug          bool             `yaml:"debug"`
 }
 
 type Auth struct {
@@ -91,6 +92,11 @@ type EasyConnect struct {
 	MultiLine      bool `yaml:"multi_line"`
 	AllowLegacyTLS bool `yaml:"allow_legacy_tls"`
 }
+type OpenVPNOptions struct {
+	// Nil keeps the .ovpn policy; an explicit value overrides it.
+	Insecure *bool `yaml:"insecure"`
+}
+
 type ATrust struct {
 	MACAddresses   []string `yaml:"mac_addresses"`
 	SessionRefresh string   `yaml:"session_refresh"`
@@ -169,7 +175,7 @@ func ParseProfile(data []byte, baseDir string) (Profile, error) {
 		}
 	}
 	if profile.Protocol == "openvpn" {
-		loaded, err := openvpn.Load(profile.OVPNFile)
+		loaded, err := openvpn.LoadWithOptions(profile.OVPNFile, openvpn.LoadOptions{Insecure: profile.OpenVPNOptions.Insecure})
 		if err != nil {
 			return Profile{}, err
 		}
@@ -224,6 +230,11 @@ func validateNode(node *yaml.Node, schema reflect.Type, depth int, count *int) e
 	}
 	if node.Style&yaml.TaggedStyle != 0 {
 		return invalid("explicit YAML tags are not supported")
+	}
+	// Optional overrides still require the underlying YAML type. In particular,
+	// null is not a boolean and must not silently become an omitted override.
+	for schema.Kind() == reflect.Pointer {
+		schema = schema.Elem()
 	}
 	switch schema.Kind() {
 	case reflect.Struct:
@@ -344,6 +355,9 @@ func (p *Profile) Validate() error {
 			}
 		}
 	} else {
+		if p.OpenVPNOptions.Insecure != nil {
+			return errors.New("openvpn.insecure requires mode/protocol openvpn")
+		}
 		if p.OVPNFile != "" {
 			return errors.New("ovpn_file requires mode/protocol openvpn")
 		}

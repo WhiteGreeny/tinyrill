@@ -61,19 +61,36 @@ func (p *Profile) Server() string {
 func (p *Profile) Username() string     { return p.config.Username }
 func (p *Profile) HasCertificate() bool { return len(p.config.Cert) > 0 }
 
+// LoadOptions contains per-customer settings supplied outside the .ovpn file.
+type LoadOptions struct {
+	// Nil preserves tls-cert-profile from the file. An explicit true enables
+	// legacy TLS compatibility; false selects the default policy. Both retain
+	// certificate-chain and server-authentication verification.
+	Insecure *bool
+}
+
 // Load reads certificates now, so config-check can reject unusable material
 // before any socket or credential store is opened. Only the auth-file username
 // is retained; passwords are read again on login.
 func Load(path string) (*Profile, error) {
+	return LoadWithOptions(path, LoadOptions{})
+}
+
+// LoadWithOptions applies customer overrides before validating the profile.
+func LoadWithOptions(path string, options LoadOptions) (*Profile, error) {
 	data, err := securefile.ReadLimited(path, maxProfileBytes)
 	if err != nil {
 		return nil, fmt.Errorf("read ovpn_file: %w", err)
 	}
 	defer clear(data)
-	return parse(data, filepath.Dir(path))
+	return parseWithOptions(data, filepath.Dir(path), options)
 }
 
 func parse(data []byte, base string) (*Profile, error) {
+	return parseWithOptions(data, base, LoadOptions{})
+}
+
+func parseWithOptions(data []byte, base string, options LoadOptions) (*Profile, error) {
 	if len(data) == 0 || len(data) > maxProfileBytes || bytes.IndexByte(data, 0) >= 0 {
 		return nil, errors.New("ovpn file is empty, oversized, or contains NUL")
 	}
@@ -84,6 +101,9 @@ func parse(data []byte, base string) (*Profile, error) {
 		// Our adapter handles LZO framing and the local compression policy.
 		// Keep the wire engine's own compressor/decompressor disabled.
 	}}
+	if options.Insecure != nil {
+		p.tlsInsecure = *options.Insecure
+	}
 	seen := map[string]bool{}
 	inlineRequired := map[string]bool{}
 	inlineSeen := map[string]bool{}
@@ -264,6 +284,10 @@ func parse(data []byte, base string) (*Profile, error) {
 			if !count(1) || args[0] != "insecure" {
 				return nil, fail("only tls-cert-profile insecure is supported; omit it to use the default certificate policy")
 			}
+			if options.Insecure != nil && !*options.Insecure {
+				p.warn(line, name, "overridden by YAML openvpn.insecure: false; using the default TLS policy")
+				continue
+			}
 			p.tlsInsecure = true
 			if len(p.Warnings) < maxProfileWarnings {
 				p.Warnings = append(p.Warnings, Warning{Line: line, Option: name, Applied: true,
@@ -428,7 +452,7 @@ func (p *Profile) validate() error {
 	}
 	if p.tlsInsecure {
 		if _, err := newTLSConfig(p, nil); err != nil {
-			return errors.New("invalid ovpn certificate material for tls-cert-profile insecure")
+			return errors.New("invalid ovpn certificate material for insecure TLS compatibility")
 		}
 	}
 	return nil

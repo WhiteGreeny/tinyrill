@@ -109,6 +109,9 @@ func runCLI(ctx context.Context, args []string, out, diagnostic io.Writer) int {
 		return cliError(diagnostic, 2, err)
 	}
 	if p.OpenVPN != nil {
+		if p.OpenVPNOptions.Insecure != nil && *p.OpenVPNOptions.Insecure {
+			fmt.Fprintln(diagnostic, "Warning: using openvpn.insecure: true (enables SHA1 certificate signatures and legacy TLS key exchange; CA verification remains required)")
+		}
 		for _, warning := range p.OpenVPN.Warnings {
 			fmt.Fprintf(diagnostic, "Warning: %s\n", warning)
 		}

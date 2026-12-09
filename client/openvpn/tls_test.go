@@ -63,6 +63,59 @@ func TestTLSCertProfileIsExplicitAndPreservesDefault(t *testing.T) {
 	}
 }
 
+func TestTLSCertProfileOverrides(t *testing.T) {
+	ca, cert, key := testcert.Client(t)
+	base := "client\nremote vpn.example\n" + inline("ca", ca) + inline("cert", cert) + inline("key", key)
+	enabled, disabled := true, false
+	for _, option := range []string{"", "tls-cert-profile insecure\n", "setenv opt tls-cert-profile insecure\n"} {
+		for _, override := range []*bool{nil, &enabled, &disabled} {
+			p, err := parseWithOptions([]byte(base+option), t.TempDir(), LoadOptions{Insecure: override})
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantInsecure := option != ""
+			if override != nil {
+				wantInsecure = *override
+			}
+			config, err := newTLSConfig(p, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if config.MinVersion != tls.VersionTLS12 || config.VerifyConnection == nil {
+				t.Fatal("override weakened the TLS version or certificate verification")
+			}
+			if p.tlsInsecure != wantInsecure || config.InsecureAllowSHA1Signatures != wantInsecure || config.Certificates[0].InsecureAllowSHA1Signatures != wantInsecure {
+				t.Fatal("effective TLS or client-certificate policy differs from override")
+			}
+			foundDHE := false
+			for _, id := range config.CipherSuites {
+				foundDHE = foundDHE || id == tls.TLS_DHE_RSA_WITH_AES_256_GCM_SHA384
+			}
+			if foundDHE != wantInsecure || (!wantInsecure && config.CipherSuites != nil) {
+				t.Fatal("cipher suites differ from effective TLS policy")
+			}
+			if option != "" {
+				if len(p.Warnings) != 1 || p.Warnings[0].Applied != wantInsecure {
+					t.Fatal("ovpn warning does not describe the effective policy")
+				}
+				if !wantInsecure && !strings.Contains(p.Warnings[0].Reason, "openvpn.insecure: false") {
+					t.Fatal("overridden ovpn directive has no explanation")
+				}
+			}
+			var events []authdiag.Event
+			d := newDiagnostics(func(e authdiag.Event) { events = append(events, e) })
+			d.begin(context.Background(), p)
+			wantProfile := "default"
+			if wantInsecure {
+				wantProfile = "insecure"
+			}
+			if events[0].OpenVPN.Configuration.TLSCertProfile != wantProfile {
+				t.Fatal("diagnostics do not report the effective TLS profile")
+			}
+		}
+	}
+}
+
 func TestSHA1CompatibilityPreservesCertificateValidation(t *testing.T) {
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
@@ -130,9 +183,13 @@ func TestSHA1CompatibilityPreservesCertificateValidation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			p := &Profile{tlsInsecure: tc.insecure, config: wire.ClientConfig{CA: ca}}
+			profileCA := ca
 			if tc.wrongCA {
-				p.config.CA = wrongCA
+				profileCA = wrongCA
+			}
+			p, err := parseWithOptions([]byte("client\nremote vpn.example\nauth-user-pass\n"+inline("ca", profileCA)), t.TempDir(), LoadOptions{Insecure: &tc.insecure})
+			if err != nil {
+				t.Fatal(err)
 			}
 			var events []authdiag.Event
 			d := newDiagnostics(func(e authdiag.Event) { events = append(events, e) })

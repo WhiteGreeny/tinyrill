@@ -70,6 +70,7 @@ auth:
 | `protocol` | 字符串；无默认；`easyconnect` / `atrust` / `openvpn` | 与 `mode` 至少填一个，选择协议；EC 7.6.3/7.6.7 都填 `easyconnect` |
 | `mode` | 字符串；无默认；同 `protocol` | `protocol` 的别名；同时填写必须相同，旧配置不用修改 |
 | `ovpn_file` | 路径字符串；默认无 | 仅 OpenVPN 必填，指向 `.ovpn`；文件内部的相对路径以 `.ovpn` 所在目录为基准 |
+| `openvpn.insecure` | 布尔；默认省略；`true` / `false` | 仅 OpenVPN 使用。`true` 启用旧 TLS 兼容，`false` 使用默认 TLS 策略；显式填写时优先于 `.ovpn`，省略时沿用文件设置。保留 CA 链、有效期和服务端用途校验，见 [兼容配置](openvpn.md#旧服务端的-tls-兼容) |
 | `server` | 字符串；无默认；主机名或 IP，可带 `:端口`，省略端口为 `443` | EC/aTrust 必填；OpenVPN 不填写，使用 `.ovpn` 的 `remote`。不带 `https://`、路径、账号或查询参数，端口 1–65535 |
 
 ### 登录方式与交互
@@ -133,7 +134,7 @@ auth:
 
 以下 YAML TLS 字段适用于 EC/aTrust。OpenVPN 从 `.ovpn` 读取 CA 和证书，不接受这些字段的非默认覆盖，详见 [OpenVPN 身份校验范围](openvpn.md)。
 
-旧 OpenVPN 服务端的兼容选项放在 `.ovpn`：`tls-cert-profile insecure`。它启用 SHA1 证书/握手签名、DHE-GCM 和 RSA-AES 旧套件，保留 CA 链和服务端用途校验，TLS 最低版本保持 1.2；不通过这里的 YAML `tls.mode` 设置。
+旧 OpenVPN 服务端使用 YAML `openvpn.insecure: true` 启用兼容，无需修改 `.ovpn`。显式填写 `true` 或 `false` 优先于文件；省略时沿用 `.ovpn` 中的 `tls-cert-profile insecure`，文件也未设置时使用默认 TLS 策略。兼容模式启用 SHA1 证书/握手签名、DHE-GCM 和 RSA-AES 旧套件，保留 CA 链和服务端用途校验，TLS 最低版本保持 1.2。该设置独立于下面的 EC/aTrust `tls.mode`。
 
 | 参数 | 类型、默认值与允许值 | 何时填写、作用与限制 |
 |---|---|---|

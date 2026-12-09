@@ -96,7 +96,7 @@ func describeFailure(stage string, err error) authdiag.OpenVPNFailure {
 		case x509.UnknownAuthorityError:
 			f.Stage, f.Code, f.Message = "certificate", "certificate_unknown_authority", "server certificate is not trusted by the configured CA"
 			if strings.Contains(text, "insecure algorithm sha1") {
-				f.Code, f.Message = "certificate_sha1_disabled", "certificate chain uses SHA1 signatures; tls-cert-profile insecure is required for this legacy server"
+				f.Code, f.Message = "certificate_sha1_disabled", "certificate chain uses SHA1 signatures; enable openvpn.insecure: true in YAML for this legacy server"
 			}
 		case x509.InsecureAlgorithmError:
 			f.Stage, f.Code, f.Message = "certificate", "certificate_signature_weak", "certificate signature algorithm is disabled"

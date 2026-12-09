@@ -5,6 +5,11 @@ id: customer-openvpn # 【必须确认】每客户独立。
 mode: openvpn
 ovpn_file: ./customer.ovpn # 【必须修改】相对于本 YAML；其中证书路径相对于 .ovpn。
 
+# 【按需开启】旧服务器需要 SHA1 证书或 DHE-GCM TLS 兼容时启用，仍校验 CA。
+# 无需修改 .ovpn；显式 false 关闭兼容，省略则沿用 .ovpn 的设置。
+# openvpn:
+#   insecure: true
+
 # 仅当 .ovpn 有不带文件名的 auth-user-pass 时，取消以下两行注释并填写账户。
 # 密码运行时隐藏输入，也可以使用现有 secret_file / remember_password。
 # auth:

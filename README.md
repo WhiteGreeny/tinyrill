@@ -55,7 +55,7 @@ SOCKS5 客户端应使用 `socks5h` 传递域名。仅支持 TCP CONNECT；没�
 
 EC/aTrust 默认验证 TLS 证书链与主机名。私有网关可配置 `tls.ca_file`，或使用从可信渠道取得的 `sha256/<base64 SPKI digest>` 配置 `tls.mode: pin` 与 `tls.pins`。不自动信任服务器从未验证连接下发的证书。OpenVPN 从 `.ovpn` 读取 CA，验证证书链和服务端用途；支持范围及额外身份限制见 [OpenVPN 说明](docs/openvpn.md)。
 
-需要旧 OpenVPN TLS 兼容时，可在该客户 `.ovpn` 中显式增加 `tls-cert-profile insecure`，启用 SHA1 证书/握手签名及 DHE-GCM 等旧套件，仍保留 CA 校验。适用范围见 [旧服务端的 TLS 兼容](docs/openvpn.md#旧服务端的-tls-兼容)。
+需要旧 OpenVPN TLS 兼容时，可在该客户 YAML 中设置 `openvpn.insecure: true`，启用 SHA1 证书/握手签名及 DHE-GCM 等旧套件，仍保留 CA 校验。YAML 显式填写 `true` 或 `false` 时优先；省略时沿用 `.ovpn` 中的 `tls-cert-profile insecure` 设置。配置示例、适用范围见 [旧服务端的 TLS 兼容](docs/openvpn.md#旧服务端的-tls-兼容)。
 
 继承的 EC TCPP/L3 数据通道需要 TLS 1.1/RC4。只有明确设置 `easyconnect.allow_legacy_tls: true` 才会尝试，仍执行所选身份校验。`tls.mode: insecure` 是另一项显式例外，两者不互相隐含；这些例外不应成为所有客户的默认配置。
 

@@ -32,7 +32,14 @@
 
 OpenVPN 使用 `mode: openvpn` 与 `ovpn_file: ./customer.ovpn`，同时保留 `schema_version: 1` 和客户 `id`。`ovpn_file` 相对于 YAML；其中证书、密钥和账号文件的路径相对于 `.ovpn`。不要填写 YAML `server` / `tls`。纯证书或 `auth-user-pass 文件名` 不需要额外认证配置；无文件名的 `auth-user-pass` 需填写 `auth.username`，密码沿用隐藏输入、`secret_file` 或凭据库。
 
-旧服务端使用 SHA1 证书或 DHE-GCM TLS 套件时，可在该客户的 `.ovpn` 增加 `tls-cert-profile insecure`。该选项保留 CA、有效期和用途校验，TLS 最低版本为 1.2。`--auth-debug` 会记录实际 TLS 套件、DHE 参数位数和证书签名算法，详细范围见 `docs/openvpn.md`。
+旧服务端使用 SHA1 证书或 DHE-GCM TLS 套件时，可在该客户的 YAML 中增加：
+
+```yaml
+openvpn:
+  insecure: true
+```
+
+该选项保留 CA、有效期和用途校验，TLS 最低版本为 1.2。显式填写 `true` 或 `false` 优先于 `.ovpn`；省略时沿用文件中的 `tls-cert-profile insecure`，文件也未设置时使用默认 TLS 策略。`--auth-debug` 会记录最终生效的策略、实际 TLS 套件、DHE 参数位数和证书签名算法，详细范围见 `docs/openvpn.md`。
 
 OpenVPN 复用进程内网络栈，不创建系统 TUN、不修改主机路由/DNS，不进行 EC/aTrust 资源 ACL 检查。支持 TUN/IP 模式、TCP/UDP 传输、主要证书/密码/静态密钥参数，以及 `comp-lzo` 的无参数、no、yes、adaptive 形式（含服务端推送和实际 LZO 压缩收发）；多个 remote 使用第一条并警告。普通未知选项（包括尚未实现的 `mssfix`）、系统操作和启动脚本会警告后跳过，继续处理支持的部分；必需信息错误或无法执行的认证/数据格式要求（如 `verify-x509-name`、TAP、LZ4）仍会报错。警告输出到标准错误，无需开启 debug，不显示参数内容。完整处理规则在验证附件 `docs/openvpn.md`。证书按 `.ovpn` 的 CA 链和服务端用途验证。
 

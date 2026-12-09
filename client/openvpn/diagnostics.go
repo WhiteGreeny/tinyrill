@@ -62,7 +62,7 @@ func (d *diagnostics) begin(ctx context.Context, p *Profile) {
 		}
 		d.network, d.remote = p.Network, p.Server()
 		d.configuration = &authdiag.OpenVPNConfig{
-			TLSCertProfile: tlsProfileName(p), TLSMinVersion: "TLS 1.2",
+			TLSCertProfile: p.TLSCertProfile(), TLSMinVersion: "TLS 1.2",
 			PasswordAuth: p.AuthUserPass, ClientCertificate: len(c.Cert) > 0,
 			ControlProtection: protection, KeyDirection: c.KeyDirection,
 			Cipher: c.Cipher, DataCiphers: append([]string(nil), c.DataCiphers...),

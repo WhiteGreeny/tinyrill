@@ -45,13 +45,22 @@ auth:
 
 ## 旧服务端的 TLS 兼容
 
-如果官方客户端需要启用 Insecure，且日志显示 SHA1 签名的证书或 `DHE-RSA-AES256-GCM-SHA384`，在这个客户的 `.ovpn` 文件中增加：
+如果官方客户端需要启用 Insecure，且日志显示 SHA1 签名的证书或 `DHE-RSA-AES256-GCM-SHA384`，在这个客户的 YAML 中增加：
 
-```ovpn
-tls-cert-profile insecure
+```yaml
+openvpn:
+  insecure: true
 ```
 
-无需增加 YAML 配置。该选项只作用于当前客户连接，加载时会显示已启用的兼容警告；省略时保持默认 TLS 策略。它允许 SHA1 签名的证书和 TLS 1.2 握手签名，增加 DHE-RSA 的 AES-128/256-GCM 套件及 RSA 密钥交换的 AES 套件。服务端 CA、有效期、服务端用途、证书签名与 CA 约束仍需通过验证。
+无需修改 `.ovpn`。`openvpn.insecure` 只作用于当前客户的 OpenVPN 连接；显式开启后，配置检查和启动时会显示兼容提示。它允许 SHA1 签名的证书和 TLS 1.2 握手签名，增加 DHE-RSA 的 AES-128/256-GCM 套件及 RSA 密钥交换的 AES 套件。服务端 CA、有效期、服务端用途、证书签名与 CA 约束仍需通过验证。
+
+| YAML `openvpn.insecure` | 实际策略 |
+|---|---|
+| `true` | 启用旧 TLS 兼容，`.ovpn` 无需增加选项。 |
+| `false` | 使用默认 TLS 策略；文件中的 `tls-cert-profile insecure` 会被忽略并给出说明。 |
+| 省略 | 沿用 `.ovpn` 的 `tls-cert-profile insecure`；文件也未设置时使用默认 TLS 策略。 |
+
+填写布尔值 `true` 或 `false`，不要填写字符串或 `null`。EC/aTrust 的 `tls.mode: insecure` 表示跳过服务器身份校验；OpenVPN 的这个开关用于旧 TLS 兼容，证书仍按 `.ovpn` 中的 CA 验证。
 
 兼容范围针对旧 OpenVPN 服务端，TLS 最低版本保持 1.2，DHE 参数支持 1024–4096 位安全素数；不启用 RC4、3DES、MD5 证书或 TLS 1.0/1.1。其他 `tls-cert-profile` 值暂不支持。`auth SHA1` 是 OpenVPN 报文认证设置，与证书签名算法分别处理。
 
@@ -62,7 +71,7 @@ tls-cert-profile insecure
 .\tinyrill.exe run --config .\customer.yaml --auth-debug
 ```
 
-`tls_handshake_completed` 会记录实际 TLS 套件、`dhe_bits` 和证书签名算法。后续 `tunnel_ready` / `ready` 用于确认 OpenVPN 认证、隧道与代理启动完成。
+`configuration.tls_cert_profile` 记录最终生效的策略；`tls_handshake_completed` 会记录实际 TLS 套件、`dhe_bits` 和证书签名算法。后续 `tunnel_ready` / `ready` 用于确认 OpenVPN 认证、隧道与代理启动完成。
 
 ## 连接与握手日志
 
@@ -108,7 +117,7 @@ tls-cert-profile insecure
 | `tls-auth`、`key-direction` | 静态控制通道认证；方向 `0/1` |
 | `tls-crypt`、`tls-crypt-v2` | 文件或内嵌的控制通道密钥；三种保护方式互斥 |
 | `remote-cert-tls server` | 校验 CA 链和服务端证书用途；即使省略也校验 |
-| `tls-cert-profile insecure` | 按客户显式启用 SHA1 证书/握手签名、DHE-GCM 及 RSA-AES 旧套件兼容；仍校验证书链，TLS 最低 1.2 |
+| `tls-cert-profile insecure` | 按客户显式启用 SHA1 证书/握手签名、DHE-GCM 及 RSA-AES 旧套件兼容；仍校验证书链，TLS 最低 1.2；YAML `openvpn.insecure` 显式填写时优先 |
 | `cipher`、`data-ciphers`、`data-ciphers-fallback` | AES-128/192/256-GCM、AES-128/192/256-CBC、CHACHA20-POLY1305；默认协商 AES-256-GCM、AES-128-GCM、CHACHA20-POLY1305；只有 `cipher` 的旧配置会将其加入协商列表并作为回退；显式 `data-ciphers` 列表不会被扩大；旧名 `ncp-ciphers` 等同于 `data-ciphers` |
 | `auth` | SHA1、SHA256、SHA384、SHA512、MD5（兼容）；AEAD 数据通道自身提供完整性认证 |
 | `ping`、`ping-restart`、`keepalive` | 心跳与失联检测；服务端推送值优先；默认 10/120 秒 |

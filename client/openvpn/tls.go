@@ -16,7 +16,8 @@ import (
 	tls "github.com/mythologyli/zju-connect/internal/compat/legacytls"
 )
 
-func tlsProfileName(p *Profile) string {
+// TLSCertProfile reports the effective policy after applying customer overrides.
+func (p *Profile) TLSCertProfile() string {
 	if p.tlsInsecure {
 		return "insecure"
 	}

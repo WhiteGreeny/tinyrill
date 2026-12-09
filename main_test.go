@@ -88,6 +88,42 @@ func TestOpenVPNCLICheckAndAuthInfo(t *testing.T) {
 	}
 }
 
+func TestOpenVPNCLIInsecureConfiguration(t *testing.T) {
+	base := t.TempDir()
+	ca, _, _ := testcert.Client(t)
+	content := "client\nremote vpn.example\nauth-user-pass\n<ca>\n" + string(ca) + "</ca>\n"
+	ovpn := filepath.Join(base, "vpn.ovpn")
+	path := filepath.Join(base, "customer.yaml")
+	for _, tc := range []struct {
+		name, ovpn, yaml, warning string
+	}{
+		{"YAML enables compatibility", "", "true", "Warning: using openvpn.insecure: true"},
+		{"YAML overrides file", "tls-cert-profile insecure\n", "false", "overridden by YAML openvpn.insecure: false"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.WriteFile(ovpn, []byte(content+tc.ovpn), 0600); err != nil {
+				t.Fatal(err)
+			}
+			yaml := "schema_version: 1\nid: vpn\nmode: openvpn\novpn_file: vpn.ovpn\nauth:\n  username: alice\nopenvpn:\n  insecure: " + tc.yaml + "\n"
+			if err := os.WriteFile(path, []byte(yaml), 0600); err != nil {
+				t.Fatal(err)
+			}
+			for _, command := range []string{"config-check", "auth-info"} {
+				var out, diagnostic bytes.Buffer
+				if code := runCLI(t.Context(), []string{command, "--config", path}, &out, &diagnostic); code != 0 {
+					t.Fatalf("%s: %d %s", command, code, diagnostic.String())
+				}
+				if !json.Valid(out.Bytes()) || !strings.Contains(diagnostic.String(), tc.warning) {
+					t.Fatal("TLS compatibility warning missing or corrupted JSON output")
+				}
+				if strings.Contains(diagnostic.String(), "disables VPN server identity verification") || (tc.yaml == "false" && strings.Contains(diagnostic.String(), "using tls-cert-profile")) {
+					t.Fatal("diagnostics misrepresented the effective verification policy")
+				}
+			}
+		})
+	}
+}
+
 func TestConfigCheckRejectsPlaintextWithoutEcho(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "bad.yaml")
 	os.WriteFile(path, []byte("schema_version: 1\nid: a\nprotocol: atrust\nserver: vpn.example\nauth:\n  password: SECRET_MARKER\n"), 0600)
