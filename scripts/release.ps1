@@ -121,10 +121,18 @@ try {
     New-Item -ItemType Directory $licensesDir | Out-Null
     $goroot = (go env GOROOT).Trim()
     [IO.File]::WriteAllBytes((Join-Path $licensesDir 'Go-LICENSE'),[IO.File]::ReadAllBytes((Join-Path $goroot 'LICENSE')))
-    # This retained TCP probe was copied into the repo, so go list cannot discover its notice.
-    $embeddedNoticeDir = Join-Path $licensesDir 'embedded/internal/ping'
-    New-Item -ItemType Directory -Force $embeddedNoticeDir | Out-Null
-    [IO.File]::WriteAllBytes((Join-Path $embeddedNoticeDir 'LICENSE'),[IO.File]::ReadAllBytes((Join-Path $repo 'internal/ping/LICENSE')))
+    # Retained protocol sources are part of the main module; go list cannot
+    # discover their upstream notices or local compatibility modifications.
+    foreach ($embeddedSource in @('internal/ping', 'internal/ovpnwire', 'internal/compat/legacytls')) {
+        $embeddedNoticeDir = Join-Path $licensesDir "embedded/$embeddedSource"
+        New-Item -ItemType Directory -Force $embeddedNoticeDir | Out-Null
+        foreach ($noticeName in @('LICENSE', 'UPSTREAM.md')) {
+            $noticeSource = Join-Path $repo "$embeddedSource/$noticeName"
+            if (Test-Path -LiteralPath $noticeSource) {
+                [IO.File]::WriteAllBytes((Join-Path $embeddedNoticeDir $noticeName),[IO.File]::ReadAllBytes($noticeSource))
+            }
+        }
+    }
     $moduleLines = go list -deps -f '{{with .Module}}{{.Path}}|{{.Version}}|{{.Main}}|{{if .Replace}}{{.Replace.Path}}|{{.Replace.Version}}|{{.Replace.Dir}}{{else}}{{.Path}}|{{.Version}}|{{.Dir}}{{end}}{{end}}' .
     $licenseIndex = foreach ($line in ($moduleLines | Where-Object { $_ } | Sort-Object -Unique)) {
         # Module identities cannot contain |; the last field retains any | in a local directory.
@@ -160,7 +168,7 @@ try {
     Copy-Item -LiteralPath LICENSE -Destination $target
     $runtimeExamples = Join-Path $target 'examples'
     New-Item -ItemType Directory $runtimeExamples | Out-Null
-    Copy-Item -LiteralPath examples/customer-a-ec.yaml,examples/customer-c-atrust.yaml -Destination $runtimeExamples
+    Copy-Item -LiteralPath examples/customer-a-ec.yaml,examples/customer-c-atrust.yaml,examples/customer-openvpn.yaml -Destination $runtimeExamples
     $quickstart = (Get-Content docs/runtime-readme.md -Raw).Replace('@VERSION@',$Version).Replace('@PLATFORM@',"$TargetOS/$TargetArch").Replace('@COMMIT@',$revision).Replace('@SOURCE_ARCHIVE@',[IO.Path]::GetFileName($sourceArchive)).Replace('@VERIFICATION_ARCHIVE@',[IO.Path]::GetFileName($verificationArchive))
     $quickstart | Set-Content -Encoding utf8NoBOM (Join-Path $target 'README.md')
     Copy-Item -LiteralPath LICENSE,THIRD_PARTY.md,docker-compose.yml -Destination $verification

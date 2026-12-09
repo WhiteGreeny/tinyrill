@@ -1,12 +1,14 @@
 # tinyrill
 
-面向多客户场景的 EC / aTrust 精简客户端，fork 自 [zju-connect](https://github.com/Mythologyli/zju-connect)。每个进程连接一个客户，提供 HTTP 代理和 SOCKS5 TCP CONNECT；应用选择和系统流量接管交给上层代理软件。
+面向多客户场景的 EC / aTrust / OpenVPN 精简客户端，fork 自 [zju-connect](https://github.com/Mythologyli/zju-connect)。每个进程连接一个客户，提供 HTTP 代理和 SOCKS5 TCP CONNECT；应用选择和系统流量接管交给上层代理软件。
+
+使用 [OpenVPN 模式](docs/openvpn.md)时，配置 `mode: openvpn` 和 `ovpn_file`。该模式支持部分 `.ovpn` 指令，使用用户态网络栈，不创建系统 TUN，也不修改主机路由或 DNS。OpenVPN 模式不检查应用资源 ACL。
 
 ## 运行
 
 第一次使用先看 [配置选择指南与全部参数](docs/configuration.md)：示例用中文标记必须修改、按需配置和保持默认的项；运行包自己的 README 也包含日常配置、特殊认证和多客户指引，无需下载验证附件才能完成基本配置。
 
-复制并修改 [客户 A / EC](examples/customer-a-ec.yaml)、[客户 B / EC](examples/customer-b-ec.yaml)、[客户 C / aTrust](examples/customer-c-atrust.yaml)。配置中的服务器和用户名都是占位符。
+复制并修改 [客户 A / EC](examples/customer-a-ec.yaml)、[客户 B / EC](examples/customer-b-ec.yaml)、[客户 C / aTrust](examples/customer-c-atrust.yaml) 或 [OpenVPN](examples/customer-openvpn.yaml)。配置中的服务器和用户名都是占位符。
 
 ```sh
 tinyrill config-check --config customer.yaml
@@ -51,7 +53,9 @@ tinyrill session clear --config customer.yaml
 
 SOCKS5 客户端应使用 `socks5h` 传递域名。仅支持 TCP CONNECT；没有 SOCKS5 UDP/BIND、系统 TUN、Shadowsocks、主机路由/DNS 修改或通用端口转发。保留 VPN L3 所需的 gVisor 用户态栈和内部 UDP/DNS。
 
-默认验证 TLS 证书链与主机名。私有网关可配置 `tls.ca_file`，或使用从可信渠道取得的 `sha256/<base64 SPKI digest>` 配置 `tls.mode: pin` 与 `tls.pins`。不自动信任服务器从未验证连接下发的证书。
+EC/aTrust 默认验证 TLS 证书链与主机名。私有网关可配置 `tls.ca_file`，或使用从可信渠道取得的 `sha256/<base64 SPKI digest>` 配置 `tls.mode: pin` 与 `tls.pins`。不自动信任服务器从未验证连接下发的证书。OpenVPN 从 `.ovpn` 读取 CA，验证证书链和服务端用途；支持范围及额外身份限制见 [OpenVPN 说明](docs/openvpn.md)。
+
+需要旧 OpenVPN TLS 兼容时，可在该客户 `.ovpn` 中显式增加 `tls-cert-profile insecure`，启用 SHA1 证书/握手签名及 DHE-GCM 等旧套件，仍保留 CA 校验。适用范围见 [旧服务端的 TLS 兼容](docs/openvpn.md#旧服务端的-tls-兼容)。
 
 继承的 EC TCPP/L3 数据通道需要 TLS 1.1/RC4。只有明确设置 `easyconnect.allow_legacy_tls: true` 才会尝试，仍执行所选身份校验。`tls.mode: insecure` 是另一项显式例外，两者不互相隐含；这些例外不应成为所有客户的默认配置。
 

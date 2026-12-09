@@ -69,6 +69,10 @@ func (f *CLIFrontend) Resources(generation uint64, ips []client.IPResource, doma
 	if f.Profile.Listen.HTTP != "" {
 		fmt.Fprintf(out, "HTTP listen: %s\n", resourceText(f.Profile.Listen.HTTP))
 	}
+	if f.Profile.Protocol == "openvpn" {
+		fmt.Fprintln(out, "OpenVPN: IPv4 TCP destinations use the VPN tunnel; no application-resource ACL is applied.")
+		return
+	}
 	if len(rows) == 0 {
 		fmt.Fprintln(out, "No displayable authorization rules were returned. This does not confirm resource reachability.")
 		return

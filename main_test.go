@@ -2,10 +2,13 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/mythologyli/zju-connect/internal/testcert"
 )
 
 func TestCLIOnlyAcceptsExplicitYAMLCommands(t *testing.T) {
@@ -39,6 +42,49 @@ func TestCLIOnlyAcceptsExplicitYAMLCommands(t *testing.T) {
 		if strings.Contains(out.String()+diagnostic.String(), "PASSWORD_MARKER") {
 			t.Fatal("argument value leaked into output")
 		}
+	}
+}
+
+func TestOpenVPNCLICheckAndAuthInfo(t *testing.T) {
+	base := t.TempDir()
+	ca, cert, key := testcert.Client(t)
+	content := "client\nremote vpn.example\n<ca>\n" + string(ca) + "</ca>\n<cert>\n" + string(cert) + "</cert>\n<key>\n" + string(key) + "</key>\nfuture-option SECRET_MARKER\nfuture-option SECRET_MARKER\n"
+	ovpn := filepath.Join(base, "vpn.ovpn")
+	if err := os.WriteFile(ovpn, []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(base, "customer.yaml")
+	if err := os.WriteFile(path, []byte("schema_version: 1\nid: vpn\nmode: openvpn\novpn_file: vpn.ovpn\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, command := range []string{"config-check", "auth-info"} {
+		var out, diagnostic bytes.Buffer
+		if code := runCLI(t.Context(), []string{command, "--config", path}, &out, &diagnostic); code != 0 {
+			t.Fatalf("%s: %d %s", command, code, diagnostic.String())
+		}
+		if command == "auth-info" && !strings.Contains(out.String(), `"protocol":"openvpn"`) {
+			t.Fatal("wrong protocol reported")
+		}
+		if !json.Valid(out.Bytes()) {
+			t.Fatal("warnings corrupted JSON output")
+		}
+		if strings.Count(diagnostic.String(), "ignoring future-option ") != 1 || strings.Contains(diagnostic.String(), "SECRET_MARKER") {
+			t.Fatal("warning missing, duplicated, or leaked option arguments")
+		}
+	}
+	if err := os.WriteFile(ovpn, []byte(content+"auth-user-pass\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var runOut, runDiagnostic bytes.Buffer
+	if code := runCLI(t.Context(), []string{"run", "--config", path}, &runOut, &runDiagnostic); code != 2 || !strings.Contains(runDiagnostic.String(), "ignoring future-option ") || !strings.Contains(runDiagnostic.String(), "auth.username is required") {
+		t.Fatal("run must warn about ignored options but still reject missing login information")
+	}
+	if err := os.WriteFile(ovpn, []byte(content+"verify-x509-name SECRET_MARKER name\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var out, diagnostic bytes.Buffer
+	if code := runCLI(t.Context(), []string{"config-check", "--config", path}, &out, &diagnostic); code != 2 || strings.Contains(diagnostic.String(), "SECRET_MARKER") {
+		t.Fatal("unsupported identity directive was accepted or leaked its argument")
 	}
 }
 

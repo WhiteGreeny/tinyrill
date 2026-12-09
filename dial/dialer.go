@@ -27,6 +27,9 @@ type Dialer struct {
 	resolver      *resolve.Resolver
 	ipResources   []client.IPResource
 	resourceIndex *ipresource.Index
+	// OpenVPN has no application-resource authorization model. This flag is
+	// set only by its explicit constructor; missing EC/aTrust ACLs still deny.
+	resourceFree bool
 }
 
 func (d *Dialer) DialIPPort(ctx context.Context, network, address string) (net.Conn, error) {
@@ -66,7 +69,7 @@ func (d *Dialer) DialIPPort(ctx context.Context, network, address string) (net.C
 		}
 	}
 	// Missing resource data is not permission to send arbitrary destinations.
-	if !matched {
+	if !matched && !d.resourceFree {
 		return nil, ErrACLDenied
 	}
 	if d.stack == nil {
@@ -132,4 +135,10 @@ func (d *Dialer) Dial(ctx context.Context, network, address string) (net.Conn, e
 
 func NewDialer(vpnStack stack.Stack, resolver *resolve.Resolver, resources []client.IPResource) *Dialer {
 	return &Dialer{stack: vpnStack, resolver: resolver, ipResources: resources, resourceIndex: ipresource.New(resources)}
+}
+
+// NewTunnelDialer sends IPv4 TCP destinations through the VPN without a
+// resource ACL. It has no host-network or direct-connect fallback.
+func NewTunnelDialer(vpnStack stack.Stack, resolver *resolve.Resolver) *Dialer {
+	return &Dialer{stack: vpnStack, resolver: resolver, resourceFree: true}
 }

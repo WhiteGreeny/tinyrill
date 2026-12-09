@@ -18,6 +18,7 @@ import (
 	"github.com/mythologyli/zju-connect/client/atrust/auth"
 	"github.com/mythologyli/zju-connect/client/authchallenge"
 	"github.com/mythologyli/zju-connect/client/easyconnect"
+	"github.com/mythologyli/zju-connect/client/openvpn"
 	"github.com/mythologyli/zju-connect/configs"
 	"github.com/mythologyli/zju-connect/dial"
 	"github.com/mythologyli/zju-connect/internal/authdiag"
@@ -137,13 +138,20 @@ func Run(ctx context.Context, p configs.Profile, material Material, ui Frontend)
 		}
 	}
 	emit("idle", "")
+	// OpenVPN reconnects perform a fresh handshake. Keep an entered password
+	// only for this process lifetime, independently of persistent remembering.
+	var openVPNPassword string
+	var haveOpenVPNPassword bool
 	var retry recovery
 	for {
 		if err := ctx.Err(); err != nil {
 			emit("stopping", "")
 			return nil
 		}
-		saved, err := directory.LoadSession(binding)
+		var saved []byte
+		if p.Protocol != "openvpn" {
+			saved, err = directory.LoadSession(binding)
+		}
 		if err != nil {
 			emit("failed", "state_error")
 			return &Failure{6, err}
@@ -183,7 +191,14 @@ func Run(ctx context.Context, p configs.Profile, material Material, ui Frontend)
 		resumed := len(saved) > 0
 		password := func(ctx context.Context) (string, error) {
 			resumed = false // Multi-line setup can switch from a cached session to a new login.
-			return ui.Password(ctx)
+			if p.Protocol == "openvpn" && haveOpenVPNPassword {
+				return openVPNPassword, nil
+			}
+			value, err := ui.Password(ctx)
+			if p.Protocol == "openvpn" && err == nil {
+				openVPNPassword, haveOpenVPNPassword = value, true
+			}
+			return value, err
 		}
 		err = connection.setup(setupCtx, p, material, policy, saved, retry.reason, password, handler, save, ui.ResourceDiagnostics(), authDiagnostics)
 		cancel()
@@ -280,6 +295,10 @@ func (o *owner) setup(ctx context.Context, p configs.Profile, material Material,
 		if err := save(data); err != nil {
 			log.Println("Authenticated, but session state was not saved")
 		}
+	} else if p.Protocol == "openvpn" {
+		vpn := openvpn.NewClient(openvpn.Options{Profile: p.OpenVPN, Underlay: o.underlay, Username: p.Auth.Username, PasswordProvider: password, Diagnostics: authDiagnostics})
+		o.client = vpn
+		return vpn.SetupContext(ctx)
 	} else {
 		at := atrust.NewClient(atrust.ClientOptions{TLSPolicy: policy, UnderlayDialer: o.underlay, ResourceDiagnostics: resourceDiagnostics, AuthDiagnostics: authDiagnostics, Session: atrust.SessionOptions{Username: p.Auth.Username, MACAddresses: p.ATrust.MACAddresses}})
 		o.client = at
@@ -363,6 +382,9 @@ func (o *owner) start(ctx context.Context, p configs.Profile) error {
 		}
 	}
 	dialer := dial.NewDialer(o.stack, o.resolver, ipResources)
+	if p.Protocol == "openvpn" {
+		dialer = dial.NewTunnelDialer(o.stack, o.resolver)
+	}
 	o.proxies.Start(dialer, o.resolver, duration(p.Session.DialTimeout))
 	return nil
 }

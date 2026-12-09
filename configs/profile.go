@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mythologyli/zju-connect/client/openvpn"
 	"github.com/mythologyli/zju-connect/internal/dnshosts"
 	"github.com/mythologyli/zju-connect/internal/securefile"
 	"go.yaml.in/yaml/v3"
@@ -23,19 +24,22 @@ const MaxConfigBytes = 64 << 10
 
 // Profile is the public versioned schema. Secrets have file references only.
 type Profile struct {
-	SchemaVersion int         `yaml:"schema_version"`
-	ID            string      `yaml:"id"`
-	Protocol      string      `yaml:"protocol"`
-	Server        string      `yaml:"server"`
-	Auth          Auth        `yaml:"auth"`
-	Credentials   Credentials `yaml:"credentials"`
-	Listen        Listen      `yaml:"listen"`
-	DNS           DNS         `yaml:"dns"`
-	Session       Session     `yaml:"session"`
-	TLS           TLS         `yaml:"tls"`
-	EasyConnect   EasyConnect `yaml:"easyconnect"`
-	ATrust        ATrust      `yaml:"atrust"`
-	Debug         bool        `yaml:"debug"`
+	SchemaVersion int              `yaml:"schema_version"`
+	ID            string           `yaml:"id"`
+	Protocol      string           `yaml:"protocol"`
+	Mode          string           `yaml:"mode"`
+	OVPNFile      string           `yaml:"ovpn_file"`
+	OpenVPN       *openvpn.Profile `yaml:"-" json:"-"`
+	Server        string           `yaml:"server"`
+	Auth          Auth             `yaml:"auth"`
+	Credentials   Credentials      `yaml:"credentials"`
+	Listen        Listen           `yaml:"listen"`
+	DNS           DNS              `yaml:"dns"`
+	Session       Session          `yaml:"session"`
+	TLS           TLS              `yaml:"tls"`
+	EasyConnect   EasyConnect      `yaml:"easyconnect"`
+	ATrust        ATrust           `yaml:"atrust"`
+	Debug         bool             `yaml:"debug"`
 }
 
 type Auth struct {
@@ -158,12 +162,53 @@ func ParseProfile(data []byte, baseDir string) (Profile, error) {
 		&profile.Session.StateDir, &profile.Auth.SecretFile, &profile.Auth.TOTPSecretFile,
 		&profile.Auth.CertificateFile, &profile.Auth.CertificatePasswordFile,
 		&profile.Auth.CaptchaFile, &profile.Credentials.VaultFile, &profile.TLS.CAFile,
+		&profile.OVPNFile,
 	} {
 		if *path != "" && !filepath.IsAbs(*path) {
 			*path = filepath.Clean(filepath.Join(baseDir, *path))
 		}
 	}
+	if profile.Protocol == "openvpn" {
+		loaded, err := openvpn.Load(profile.OVPNFile)
+		if err != nil {
+			return Profile{}, err
+		}
+		profile.OpenVPN = loaded
+		profile.Server = loaded.Server()
+		method := "certificate"
+		if loaded.AuthUserPass {
+			method = "password"
+		}
+		if hasField(document.Content[0], "auth", "method") && profile.Auth.Method != method {
+			return Profile{}, errors.New("auth.method conflicts with the OpenVPN profile's authentication method")
+		}
+		profile.Auth.Method = method
+		if loaded.Username() != "" {
+			if profile.Auth.Username != "" && profile.Auth.Username != loaded.Username() {
+				return Profile{}, errors.New("auth.username conflicts with the OpenVPN auth-user-pass file")
+			}
+			profile.Auth.Username = loaded.Username()
+		}
+		if err := profile.Validate(); err != nil {
+			return Profile{}, err
+		}
+	}
 	return profile, nil
+}
+
+func hasField(node *yaml.Node, path ...string) bool {
+	if len(path) == 0 {
+		return true
+	}
+	if node.Kind != yaml.MappingNode {
+		return false
+	}
+	for i := 0; i < len(node.Content); i += 2 {
+		if node.Content[i].Value == path[0] {
+			return hasField(node.Content[i+1], path[1:]...)
+		}
+	}
+	return false
 }
 
 // Validate the syntax tree before decoding: yaml's normal string coercions and
@@ -188,6 +233,9 @@ func validateNode(node *yaml.Node, schema reflect.Type, depth int, count *int) e
 		fields := map[string]reflect.Type{}
 		for i := 0; i < schema.NumField(); i++ {
 			field := schema.Field(i)
+			if field.Tag.Get("yaml") == "-" {
+				continue
+			}
 			fields[field.Tag.Get("yaml")] = field.Type
 		}
 		seen := map[string]bool{}
@@ -262,14 +310,49 @@ func (p *Profile) Validate() error {
 	if !profileID.MatchString(p.ID) {
 		return errors.New("id must be 1–64 ASCII letters, digits, dots, hyphens or underscores, starting with a letter or digit")
 	}
-	if p.Protocol != "easyconnect" && p.Protocol != "atrust" {
-		return errors.New("protocol must be easyconnect or atrust")
+	if p.Mode != "" {
+		if p.Protocol != "" && p.Protocol != p.Mode {
+			return errors.New("mode and protocol must agree when both are supplied")
+		}
+		p.Protocol = p.Mode
 	}
-	server, err := NormalizeServer(p.Server)
-	if err != nil {
-		return err
+	if p.Protocol != "easyconnect" && p.Protocol != "atrust" && p.Protocol != "openvpn" {
+		return errors.New("mode/protocol must be easyconnect, atrust or openvpn")
 	}
-	p.Server = server
+	if p.Protocol == "openvpn" {
+		if p.OVPNFile == "" {
+			return errors.New("ovpn_file is required for OpenVPN")
+		}
+		if p.OpenVPN == nil && p.Server != "" {
+			return errors.New("configure the OpenVPN server using remote in ovpn_file")
+		}
+		if p.TLS.Mode != "verify" || p.TLS.CAFile != "" || p.TLS.ServerName != "" || len(p.TLS.Pins) != 0 {
+			return errors.New("OpenVPN uses certificate verification from ovpn_file; YAML tls overrides are not supported")
+		}
+		if p.Auth.Method != "password" && p.Auth.Method != "certificate" {
+			return errors.New("OpenVPN supports password and certificate authentication")
+		}
+		if p.Auth.CertificateFile != "" || p.Auth.CertificatePasswordFile != "" || p.Auth.TOTPSecretFile != "" || p.Auth.Domain != "" || p.Auth.Phone != "" {
+			return errors.New("configure OpenVPN authentication in ovpn_file; only username, secret_file and password storage apply in YAML")
+		}
+		if p.OpenVPN != nil {
+			if p.OpenVPN.AuthFile != "" && (p.Auth.SecretFile != "" || p.Auth.RememberPassword) {
+				return errors.New("OpenVPN auth-user-pass file cannot be combined with secret_file or remember_password")
+			}
+			if !p.OpenVPN.AuthUserPass && (p.Auth.Username != "" || p.Auth.SecretFile != "") {
+				return errors.New("OpenVPN profile without auth-user-pass does not use a username or password")
+			}
+		}
+	} else {
+		if p.OVPNFile != "" {
+			return errors.New("ovpn_file requires mode/protocol openvpn")
+		}
+		server, err := NormalizeServer(p.Server)
+		if err != nil {
+			return err
+		}
+		p.Server = server
+	}
 	if p.Listen.HTTP == "" && p.Listen.SOCKS5 == "" {
 		return errors.New("at least one proxy listener is required")
 	}
@@ -387,13 +470,16 @@ func (p *Profile) Validate() error {
 }
 
 func (p Profile) ValidateForRun() error {
+	if p.Protocol == "openvpn" && p.OpenVPN == nil {
+		return errors.New("OpenVPN profile has not been loaded")
+	}
 	if p.Auth.Method == "password" && p.Auth.Username == "" {
 		return errors.New("auth.username is required for password authentication")
 	}
 	if p.Auth.Method == "sms" && p.Auth.Phone == "" {
 		return errors.New("auth.phone is required for SMS primary authentication")
 	}
-	if p.Auth.Method == "certificate" && p.Auth.CertificateFile == "" {
+	if p.Protocol != "openvpn" && p.Auth.Method == "certificate" && p.Auth.CertificateFile == "" {
 		return errors.New("auth.certificate_file is required")
 	}
 	return nil

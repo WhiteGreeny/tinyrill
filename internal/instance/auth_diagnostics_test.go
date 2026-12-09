@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/mythologyli/zju-connect/internal/authdiag"
 	"github.com/mythologyli/zju-connect/internal/securefile"
@@ -123,5 +124,57 @@ func TestAuthDiagnosticWriteFailureDoesNotStopObserver(t *testing.T) {
 	f.Status(Status{State: "failed"})
 	if len(f.authReport.Events) != 1 || !f.authWriteFailed {
 		t.Fatal("writer failure disrupted capture")
+	}
+}
+
+func TestOpenVPNDiagnosticWritesProgressAndPreservesGenerations(t *testing.T) {
+	p := testProfile(t)
+	p.Protocol = "openvpn"
+	dir, err := state.Acquire(p.Session.StateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dir.Close()
+	var output, diagnostic bytes.Buffer
+	f := &CLIFrontend{Profile: p, Output: &output, Diagnostic: &diagnostic, DebugAuth: true}
+	remaining, osCode := int64(120000), uint64(10054)
+	for generation := uint64(1); generation <= 2; generation++ {
+		f.AuthDiagnostics(generation)(authdiag.Event{
+			At: time.Now().UTC(), Endpoint: "openvpn/handshake", Outcome: "setup_failed",
+			OpenVPN: &authdiag.OpenVPNEvent{
+				Stage: "handshake", Message: "Transport read failed", Network: "udp",
+				Remote: "192.0.2.1:1194", SetupRemainingMS: &remaining,
+				Traffic: authdiag.OpenVPNTraffic{SentPackets: 4, HardResetRetries: 3},
+				TLS:     &authdiag.OpenVPNTLS{Version: "TLS 1.2", CipherSuite: "TLS_DHE_RSA_WITH_AES_256_GCM_SHA384", DHEBits: 2048, CertificateVerified: true, SHA1Accepted: true},
+				Failure: &authdiag.OpenVPNFailure{Stage: "server_reset", Code: "socket_error", Message: "Socket read failed", Operation: "read", OSCode: &osCode},
+			},
+		})
+	}
+	if output.Len() != 0 {
+		t.Fatal("OpenVPN progress polluted the JSON status stream")
+	}
+	for _, value := range []string{"[OpenVPN]", "generation=1", "generation=2", "stage=handshake", "received_packets=0", "hard_reset_retries=3", "10054", "TLS_DHE_RSA_WITH_AES_256_GCM_SHA384", `"dhe_bits":2048`} {
+		if !strings.Contains(diagnostic.String(), value) {
+			t.Fatalf("terminal diagnostic missing %q", value)
+		}
+	}
+	f.Status(Status{State: "failed", Reason: "connection_failed"})
+	path := filepath.Join(p.Session.StateDir, "auth-debug.json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var report authDiagnosticReport
+	if json.Unmarshal(data, &report) != nil || len(report.Events) != 2 || report.Events[0].Generation != 1 || report.Events[1].Generation != 2 || report.State != "failed" {
+		t.Fatalf("failed setup or reconnect history lost: %s", data)
+	}
+	if report.Events[1].OpenVPN.Failure.OSCode == nil || *report.Events[1].OpenVPN.Failure.OSCode != 10054 {
+		t.Fatal("persisted diagnostic lost OS error code")
+	}
+	if report.Events[1].OpenVPN.TLS == nil || !report.Events[1].OpenVPN.TLS.SHA1Accepted {
+		t.Fatal("persisted diagnostic lost TLS compatibility metadata")
+	}
+	if err := securefile.Check(path); err != nil {
+		t.Fatal(err)
 	}
 }

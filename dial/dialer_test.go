@@ -98,6 +98,35 @@ type capturingStack struct {
 	ipResource     client.IPResource
 }
 
+func TestResourceFreeTunnelRemainsTCPIPv4AndHasNoFallback(t *testing.T) {
+	s := &capturingStack{}
+	d := NewTunnelDialer(s, nil)
+	if _, err := d.Dial(context.Background(), "tcp", "203.0.113.15:8080"); err != nil || s.calls != 1 {
+		t.Fatalf("tunnel destination rejected: %v", err)
+	}
+	if _, err := NewDialer(s, nil, nil).Dial(context.Background(), "tcp", "203.0.113.15:8080"); !errors.Is(err, ErrACLDenied) {
+		t.Fatal("missing legacy ACL was bypassed")
+	}
+	for _, tt := range []struct {
+		network, address string
+		want             error
+	}{
+		{"udp", "203.0.113.15:53", ErrUnsupportedNetwork},
+		{"tcp", "[2001:db8::1]:443", ErrAddressFamily},
+		{"tcp", "internal.example:443", resolve.ErrNoVPNDNS},
+	} {
+		if _, err := d.Dial(context.Background(), tt.network, tt.address); !errors.Is(err, tt.want) {
+			t.Fatalf("unexpected result: %v", err)
+		}
+	}
+	if _, err := NewTunnelDialer(nil, nil).Dial(context.Background(), "tcp", "127.0.0.1:80"); !errors.Is(err, ErrSessionUnavailable) {
+		t.Fatal("missing tunnel did not fail closed")
+	}
+	if s.calls != 1 {
+		t.Fatal("unsupported traffic reached the tunnel")
+	}
+}
+
 func TestIPResourceDoesNotCarryUnmatchedDomainAuthorization(t *testing.T) {
 	s := &capturingStack{}
 	resource := client.IPResource{IPMin: net.IPv4(10, 0, 0, 1), IPMax: net.IPv4(10, 0, 0, 1), PortMin: 443, PortMax: 443, Protocol: "tcp", AppID: "ip"}

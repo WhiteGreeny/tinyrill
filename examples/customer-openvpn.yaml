@@ -1,0 +1,22 @@
+# OpenVPN 示例：tinyrill 负责连接，系统流量接管和分流交给 mihomo/Proxifier。
+# 必须提供实际 .ovpn 文件；不创建系统 TUN，也不修改主机路由或 DNS。
+schema_version: 1
+id: customer-openvpn # 【必须确认】每客户独立。
+mode: openvpn
+ovpn_file: ./customer.ovpn # 【必须修改】相对于本 YAML；其中证书路径相对于 .ovpn。
+
+# 仅当 .ovpn 有不带文件名的 auth-user-pass 时，取消以下两行注释并填写账户。
+# 密码运行时隐藏输入，也可以使用现有 secret_file / remember_password。
+# auth:
+#   username: replace-me
+
+listen:
+  socks5: "127.0.0.1:51080" # 【多客户时调整】不要与其他实例冲突。
+  http: "127.0.0.1:51081"
+
+# 仅在需要覆盖 VPN DNS 时指定；查询仍通过隧道，不接管系统 DNS。
+# dns:
+#   servers: ["10.0.0.53"]
+
+# 服务器、CA、客户端证书和静态密钥统一在 .ovpn 内配置，不添加 YAML server/tls。
+# 支持范围、启动命令及限制见 docs/openvpn.md。

@@ -93,7 +93,7 @@ func runCLI(ctx context.Context, args []string, out, diagnostic io.Writer) int {
 	debugResourceValues := false
 	debugAuth := false
 	if command == "run" {
-		flags.BoolVar(&debugAuth, "auth-debug", false, "save limited authentication metadata to a private diagnostic file")
+		flags.BoolVar(&debugAuth, "auth-debug", false, "save authentication/OpenVPN connection diagnostics; show OpenVPN progress on stderr")
 		flags.StringVar(&resourceMode, "resources", "summary", "authorized resource display: summary, full or none")
 		flags.BoolVar(&debugResources, "resource-debug", false, "save resource field names and types, with values omitted")
 		flags.BoolVar(&debugResourceValues, "resource-debug-values", false, "also save actual resource values to a private local file for manual review")
@@ -107,6 +107,14 @@ func runCLI(ctx context.Context, args []string, out, diagnostic io.Writer) int {
 	p, err := configs.LoadProfile(*path)
 	if err != nil {
 		return cliError(diagnostic, 2, err)
+	}
+	if p.OpenVPN != nil {
+		for _, warning := range p.OpenVPN.Warnings {
+			fmt.Fprintf(diagnostic, "Warning: %s\n", warning)
+		}
+		if p.OpenVPN.WarningsTruncated {
+			fmt.Fprintln(diagnostic, "Warning: additional ignored OpenVPN options omitted from this warning list")
+		}
 	}
 	if p.Debug {
 		log.EnableDebug()
@@ -190,6 +198,9 @@ func promptFor(p configs.Profile, output io.Writer) credentials.Prompt {
 }
 
 func credentialCommand(ctx context.Context, p configs.Profile, action string, out, diagnostic io.Writer) int {
+	if p.OpenVPN != nil && p.OpenVPN.AuthFile != "" {
+		return cliError(diagnostic, 2, errors.New("OpenVPN uses the auth-user-pass file; credential-store commands do not apply"))
+	}
 	if p.Auth.Method != "password" {
 		return cliError(diagnostic, 2, errors.New("credential commands require password authentication"))
 	}
@@ -263,6 +274,10 @@ func loadMaterial(ctx context.Context, p configs.Profile, diagnostic io.Writer) 
 }
 
 func authInfo(ctx context.Context, p configs.Profile, out, diagnostic io.Writer) int {
+	if p.Protocol == "openvpn" {
+		_ = json.NewEncoder(out).Encode(map[string]any{"protocol": "openvpn", "configured_method": p.Auth.Method, "client_certificate": p.OpenVPN.HasCertificate(), "gateway_discovery": false})
+		return 0
+	}
 	if p.Protocol != "atrust" {
 		_ = json.NewEncoder(out).Encode(map[string]any{"protocol": "easyconnect", "implemented_primary_methods": []string{"password", "certificate"}, "gateway_discovery": false})
 		return 0

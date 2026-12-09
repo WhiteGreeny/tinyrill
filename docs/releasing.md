@@ -25,7 +25,7 @@ Linux/macOS 另运行 `go test -race -count=1 -timeout=180s ./...`。输出位�
 
 | 归档 | 内容与用途 |
 |---|---|
-| `tinyrill-<version>-<os>-<arch>.zip` / `.tar.gz` | 运行包，共 7 个文件：主程序、两份 YAML 示例、短说明、LICENSE、合并的第三方许可声明、SHA256SUMS |
+| `tinyrill-<version>-<os>-<arch>.zip` / `.tar.gz` | 运行包，共 8 个文件：主程序、EC/aTrust/OpenVPN 三份 YAML 示例、短说明、LICENSE、合并的第三方许可声明、SHA256SUMS |
 | `tinyrill-<version>-<os>-<arch>-verification.zip` / `.tar.gz` | 同平台验证附件：完整文档、示例、验收脚本、SBOM、源码/二进制扫描、build-info、provenance、逐依赖原始许可证与校验清单 |
 | `tinyrill-<version>-source.tar.gz` | 对应完整 Git 提交的源码和构建脚本，同一版本的所有平台共用 |
 

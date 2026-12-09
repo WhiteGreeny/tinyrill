@@ -39,6 +39,7 @@ const maxInboundPacketSize = 1500
 
 type Endpoint struct {
 	client clientpkg.Client
+	mtu    uint32
 
 	l3Conn io.ReadWriteCloser
 	connMu sync.RWMutex
@@ -52,11 +53,14 @@ func (ep *Endpoint) ParseHeader(*stack.PacketBuffer) bool {
 }
 
 func (ep *Endpoint) MTU() uint32 {
+	if ep.mtu != 0 {
+		return ep.mtu
+	}
 	return MTU
 }
 
 func (ep *Endpoint) SetMTU(mtu uint32) {
-	log.Printf("don't support change MTU from %d to %d", MTU, mtu)
+	log.Printf("don't support change MTU from %d to %d", ep.MTU(), mtu)
 }
 
 func (ep *Endpoint) MaxHeaderLength() uint16 {
@@ -136,6 +140,13 @@ func joinPacketSlices(slices [][]byte) []byte {
 }
 
 func NewStack(client clientpkg.Client) (*Stack, error) {
+	mtu := MTU
+	if source, ok := client.(interface{ TunnelMTU() uint32 }); ok {
+		mtu = source.TunnelMTU()
+		if mtu < 576 || mtu > maxInboundPacketSize {
+			return nil, errors.New("unsupported VPN tunnel MTU")
+		}
+	}
 	s := &Stack{failures: make(chan error, 1), readDone: make(chan struct{})}
 
 	s.gvisorStack = stack.New(stack.Options{
@@ -145,7 +156,7 @@ func NewStack(client clientpkg.Client) (*Stack, error) {
 	})
 
 	s.endpoint = &Endpoint{
-		client: client, fail: s.fail,
+		client: client, fail: s.fail, mtu: mtu,
 	}
 
 	tcpipErr := s.gvisorStack.CreateNIC(NICID, s.endpoint)

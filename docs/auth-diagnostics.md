@@ -40,7 +40,17 @@ Linux：
 
 使用旧程序临时恢复时，先留存诊断。实例退出后执行 `.\tinyrill.exe session clear --config .\customer.yaml`，再运行原来的 `run` 命令，即可用该客户已保存的密码重新认证。
 
-## 记录范围
+### OpenVPN 连接或握手失败
+
+同一个 `--auth-debug` 开关也用于 OpenVPN。它会在标准错误输出 `[OpenVPN]` 进度，并将结构化事件保存到同一个 `auth-debug.json`，无需启用 YAML `debug: true`。连接失败也会保存已采集的过程。
+
+OpenVPN 事件的 `openvpn` 字段包含连接阶段与耗时、超时剩余时间、传输地址、选定的配置参数、控制报文类型和收发统计。`failure` 提供错误分类、TLS 告警、系统网络错误码与失败步骤；`first_transport_failure` 保留第一次底层读写错误。成功时记录隧道地址、DNS、数据加密方式、压缩和心跳参数。重连使用 `generation` 区分。
+
+`tls_peer_certificate`、`tls_certificate_verified` / `tls_certificate_rejected`、`tls_handshake_completed` 进一步区分 TLS 进度，`tls` 字段记录实际版本、套件、SHA1 兼容使用情况、DHE 参数位数，以及各层证书的签名算法、公钥类型/位数、SHA256 指纹与有效期。证书主体名称和正文不写入。`tls_handshake_completed` 之后仍需完成 OpenVPN 账号认证及服务器配置交换。
+
+密码、用户名、私钥和证书正文、服务端认证令牌、完整控制消息及业务包正文不会写入。OpenVPN 诊断会包含服务器、本地和隧道网络地址，分享前请按需要脱敏。完整执行命令、字段解释和等待进度说明见 [OpenVPN 连接与握手日志](openvpn.md#连接与握手日志)。
+
+## EC / aTrust 记录范围
 
 | 内容 | 行为 |
 |---|---|
@@ -61,4 +71,4 @@ EC 覆盖登录初始化、密码、短信、动态口令、证书与 `update_se
 
 每个客户独立保存；状态目录锁获取成功后才创建报告。文件使用 Unix 0600 / Windows 当前用户专属 DACL 并原子替换，与 stdout 的 JSON 状态流分开。写入失败只提示，不改变登录结果。
 
-只保留本次运行最近 **64 个事件**，包括保活和 EC 资源请求。丢弃计数见 `dropped_events`。单个认证响应最多检查 128 KiB，超过则只记 `body_too_large`；最多 128 个字段、12 层、1,024 个遍历节点，JSON 数组最多 4 项，XML 单节点文本最多 4,096 字节。达到边界标记 `truncated`；异常/动态字段名被过滤时标记 `filtered_names`。截断或缺少字段不代表网关未返回该信息。
+EC/aTrust 保留本次运行最近 **64 个事件**，包括保活和 EC 资源请求；OpenVPN 保留最近 **128 个事件**。丢弃计数见 `dropped_events`。EC/aTrust 单个认证响应最多检查 128 KiB，超过则只记 `body_too_large`；最多 128 个字段、12 层、1,024 个遍历节点，JSON 数组最多 4 项，XML 单节点文本最多 4,096 字节。达到边界标记 `truncated`；异常/动态字段名被过滤时标记 `filtered_names`。截断或缺少字段不代表网关未返回该信息。

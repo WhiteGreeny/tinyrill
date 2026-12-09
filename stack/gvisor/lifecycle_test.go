@@ -14,6 +14,30 @@ type lifecycleClient struct {
 	conn io.ReadWriteCloser
 }
 
+type mtuClient struct {
+	lifecycleClient
+	mtu uint32
+}
+
+func (c *mtuClient) TunnelMTU() uint32 { return c.mtu }
+
+func TestTunnelMTUIsAppliedOnlyInsideStack(t *testing.T) {
+	s, err := NewStack(&mtuClient{mtu: 1280})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if s.endpoint.MTU() != 1280 {
+		t.Fatal("tunnel MTU was not applied")
+	}
+	for _, mtu := range []uint32{0, 575, 1501} {
+		if s, err := NewStack(&mtuClient{mtu: mtu}); err == nil {
+			s.Close()
+			t.Fatal("invalid MTU accepted")
+		}
+	}
+}
+
 func (*lifecycleClient) IP() (net.IP, error)                      { return net.ParseIP("10.0.0.2"), nil }
 func (c *lifecycleClient) NewL3Conn() (io.ReadWriteCloser, error) { return c.conn, nil }
 

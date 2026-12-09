@@ -1,10 +1,10 @@
 # 配置指南与逐项参数参考
 
-适用于 YAML `schema_version: 1`。普通用户先按下面的步骤修改示例，有特殊需求时再查逐项参考。本文覆盖全部 42 个配置字段，默认值和限制以当前实现核对。
+适用于 YAML `schema_version: 1`。OpenVPN 的配置项为 `mode: openvpn` 和 `ovpn_file`，先看 [OpenVPN 说明](openvpn.md)；下方首次使用步骤主要面向 EC/aTrust。本文覆盖公开配置字段，默认值和限制以当前实现核对。
 
 ## 第一次使用：哪些需要改
 
-认证异常的采集使用命令行 `--auth-debug`，无需新增 YAML 字段或开启 `debug: true`；见 [认证阶段诊断](auth-diagnostics.md)。
+认证异常和 OpenVPN 连接、握手异常的采集使用命令行 `--auth-debug`，无需新增 YAML 字段或开启 `debug: true`；见 [认证阶段诊断](auth-diagnostics.md)。OpenVPN 还会在终端显示连接进度和具体错误。
 
 1. 原生 EC 从 [customer-a-ec.yaml](../examples/customer-a-ec.yaml) 复制，aTrust 从 [customer-c-atrust.yaml](../examples/customer-c-atrust.yaml) 复制；容器使用 [customer-container.yaml](../examples/customer-container.yaml)，配合 [Podman 说明](docker.md)。
 2. **必须修改**示例中的 `server` 和密码登录的 `auth.username`；给客户选择固定、独立的 `id`。`schema_version` 保留 `1`，按客户端类型确认 `protocol`。
@@ -59,7 +59,7 @@ auth:
 
 ## 逐项参考
 
-表中“无”表示省略时为空/不配置，“默认路径”按上述相对路径规则解释。除标注为 EC/aTrust 专用的字段外，两种协议共用。专用字段只用于相应协议，不要将另一协议的设置复制进来。
+表中“无”表示省略时为空/不配置，“默认路径”按上述相对路径规则解释。EC/aTrust 共用未标明专用的字段。OpenVPN 共用代理、DNS、超时和密码存储设置；网关与证书参数来自 `.ovpn`，不使用 YAML `server` / `tls` 或 EC/aTrust 的认证扩展。
 
 ### 客户身份与网关
 
@@ -67,8 +67,10 @@ auth:
 |---|---|---|
 | `schema_version` | 整数；无默认；只允许 `1` | 必填，保留示例值，不是客户端或网关版本号 |
 | `id` | 字符串；无默认；1–64 个 ASCII 字母、数字、点、下划线或连字符，首字符为字母/数字 | 必填，客户的固定标识，用于状态及凭据隔离；同一客户日常使用保持稳定 |
-| `protocol` | 字符串；无默认；`easyconnect` / `atrust` | 必填，选择网关产品；EC 7.6.3/7.6.7 都填 `easyconnect` |
-| `server` | 字符串；无默认；主机名或 IP，可带 `:端口`，省略端口为 `443` | 必填，例如 `vpn.example:443`；不带 `https://`、路径、账号或查询参数，端口 1–65535 |
+| `protocol` | 字符串；无默认；`easyconnect` / `atrust` / `openvpn` | 与 `mode` 至少填一个，选择协议；EC 7.6.3/7.6.7 都填 `easyconnect` |
+| `mode` | 字符串；无默认；同 `protocol` | `protocol` 的别名；同时填写必须相同，旧配置不用修改 |
+| `ovpn_file` | 路径字符串；默认无 | 仅 OpenVPN 必填，指向 `.ovpn`；文件内部的相对路径以 `.ovpn` 所在目录为基准 |
+| `server` | 字符串；无默认；主机名或 IP，可带 `:端口`，省略端口为 `443` | EC/aTrust 必填；OpenVPN 不填写，使用 `.ovpn` 的 `remote`。不带 `https://`、路径、账号或查询参数，端口 1–65535 |
 
 ### 登录方式与交互
 
@@ -128,6 +130,10 @@ auth:
 | `session.reconnect_attempts` | 整数，默认 `3`，范围 0–10 | 每个进程的恢复次数上限，`0` 关闭自动恢复。EC 启动时从旧会话改用保存的密码也计一次。一次断线恢复可先复用会话，再尝试一次密码登录。成功恢复后继续使用剩余次数 |
 
 ### 网关 TLS 身份校验
+
+以下 YAML TLS 字段适用于 EC/aTrust。OpenVPN 从 `.ovpn` 读取 CA 和证书，不接受这些字段的非默认覆盖，详见 [OpenVPN 身份校验范围](openvpn.md)。
+
+旧 OpenVPN 服务端的兼容选项放在 `.ovpn`：`tls-cert-profile insecure`。它启用 SHA1 证书/握手签名、DHE-GCM 和 RSA-AES 旧套件，保留 CA 链和服务端用途校验，TLS 最低版本保持 1.2；不通过这里的 YAML `tls.mode` 设置。
 
 | 参数 | 类型、默认值与允许值 | 何时填写、作用与限制 |
 |---|---|---|

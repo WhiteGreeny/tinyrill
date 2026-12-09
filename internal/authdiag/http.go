@@ -22,15 +22,16 @@ type Field struct {
 }
 
 type Event struct {
-	At            time.Time `json:"at"`
-	Generation    uint64    `json:"generation"`
-	Endpoint      string    `json:"endpoint"`
-	HTTPStatus    int       `json:"http_status,omitempty"`
-	Outcome       string    `json:"outcome"`
-	Format        string    `json:"format,omitempty"`
-	Truncated     bool      `json:"truncated"`
-	FilteredNames bool      `json:"filtered_names"`
-	Fields        []Field   `json:"fields,omitempty"`
+	At            time.Time     `json:"at"`
+	Generation    uint64        `json:"generation"`
+	Endpoint      string        `json:"endpoint"`
+	HTTPStatus    int           `json:"http_status,omitempty"`
+	Outcome       string        `json:"outcome"`
+	Format        string        `json:"format,omitempty"`
+	Truncated     bool          `json:"truncated"`
+	FilteredNames bool          `json:"filtered_names"`
+	Fields        []Field       `json:"fields,omitempty"`
+	OpenVPN       *OpenVPNEvent `json:"openvpn,omitempty"`
 }
 
 type Observer func(Event)

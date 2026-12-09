@@ -1,5 +1,7 @@
 # 多客户与 mihomo
 
+OpenVPN 模式同样通过 tinyrill 的 HTTP/SOCKS5 入口接入上层；mihomo/Clash/Proxifier 仍负责系统流量接管和分流，tinyrill 负责 `.ovpn` 连接。将对应代理端口加入已有配置即可，见 [OpenVPN 说明](openvpn.md)。OpenVPN 不使用下文 EC/aTrust 的应用资源 ACL，目标是否可达由隧道与服务端决定。
+
 原生或容器都先提供三组独立端口：A 21080/21081，B 31080/31081，C 41080/41081。直接验证可用后，再把 `examples/mihomo.yaml` 中的代理与规则片段合入现有配置，保留现有最终规则；示例不是覆盖用的完整 mihomo 配置。
 
 SOCKS5 出站禁用 UDP；tinyrill 只接受 TCP CONNECT。应用直连该入口时用 `socks5h://127.0.0.1:21080` 传递域名。HTTP 入口保留 URL/CONNECT 主机名。上层若先用公共 DNS 解析，内部域名可能已泄露或失去客户身份，因此需检查现有 mihomo DNS/fake-IP 与规则行为；这里不创建公共 DNS 监听或替用户改变系统 DNS。

@@ -10,6 +10,7 @@
 |---|---|---|
 | EasyConnect（EC） | `examples/customer-a-ec.yaml` | 网关和用户名；按客户需要确认旧 TLS 通道兼容开关 |
 | aTrust | `examples/customer-c-atrust.yaml` | 网关和用户名；用 `auth-info` 查询认证域/方式 |
+| OpenVPN | `examples/customer-openvpn.yaml` | 指定 `.ovpn` 路径；服务器和证书在 `.ovpn` 配置 |
 | rootless Podman | 验证附件内 `examples/customer-container.yaml` | 容器端口映射、状态卷及回调地址，按附件 `docs/docker.md` 操作 |
 
 复制示例为自己的文件，例如 `examples/customer.yaml`。示例中已用中文标明“必须修改／按需配置／保持默认”：
@@ -29,6 +30,12 @@
 
 ## 检查配置并登录
 
+OpenVPN 使用 `mode: openvpn` 与 `ovpn_file: ./customer.ovpn`，同时保留 `schema_version: 1` 和客户 `id`。`ovpn_file` 相对于 YAML；其中证书、密钥和账号文件的路径相对于 `.ovpn`。不要填写 YAML `server` / `tls`。纯证书或 `auth-user-pass 文件名` 不需要额外认证配置；无文件名的 `auth-user-pass` 需填写 `auth.username`，密码沿用隐藏输入、`secret_file` 或凭据库。
+
+旧服务端使用 SHA1 证书或 DHE-GCM TLS 套件时，可在该客户的 `.ovpn` 增加 `tls-cert-profile insecure`。该选项保留 CA、有效期和用途校验，TLS 最低版本为 1.2。`--auth-debug` 会记录实际 TLS 套件、DHE 参数位数和证书签名算法，详细范围见 `docs/openvpn.md`。
+
+OpenVPN 复用进程内网络栈，不创建系统 TUN、不修改主机路由/DNS，不进行 EC/aTrust 资源 ACL 检查。支持 TUN/IP 模式、TCP/UDP 传输、主要证书/密码/静态密钥参数，以及 `comp-lzo` 的无参数、no、yes、adaptive 形式（含服务端推送和实际 LZO 压缩收发）；多个 remote 使用第一条并警告。普通未知选项（包括尚未实现的 `mssfix`）、系统操作和启动脚本会警告后跳过，继续处理支持的部分；必需信息错误或无法执行的认证/数据格式要求（如 `verify-x509-name`、TAP、LZ4）仍会报错。警告输出到标准错误，无需开启 debug，不显示参数内容。完整处理规则在验证附件 `docs/openvpn.md`。证书按 `.ovpn` 的 CA 链和服务端用途验证。
+
 Windows PowerShell：
 
 ```powershell
@@ -43,7 +50,7 @@ Linux/macOS：
 ./tinyrill run --config examples/customer.yaml
 ```
 
-`config-check` 通过表示配置结构、必填条件及 TLS CA/pin 设置可接受，不代表网关、端口、密码或业务已经验证；它不占用监听端口，也不检查所有 secret/客户端证书文件。修改配置后，停止并重启对应客户实例。
+`config-check` 通过表示配置结构、必填条件及 TLS CA/pin 设置可接受；OpenVPN 还会离线检查 `.ovpn` 与证书/密钥引用。不代表网关、端口、密码或业务已经验证；它不占用监听端口，也不检查 EC/aTrust 的所有 secret/客户端证书文件。修改配置后，停止并重启对应客户实例。
 
 aTrust 在登录前使用 `./tinyrill.exe auth-info --config examples/customer.yaml`（Linux 用 `./tinyrill`）。它查询认证方式与域，不执行登录。按同一项中的 `domain` 和下表选择配置；不要把显示名称 `name` 填进 `domain`：
 
@@ -118,7 +125,9 @@ EC 开启记住密码且有剩余恢复次数时，网关结束会话，或启�
 
 排查 EC 定时退出时，PowerShell 可以运行 `.\tinyrill.exe run --config .\customer.yaml --auth-debug --resources none | Tee-Object -FilePath .\ec-status.jsonl`。保持运行到出现异常，在下次诊断启动前复制 `auth-debug.json` 和状态流。资源请求事件只保存 HTTP 状态、固定结果与异常响应类型。
 
-文件保留最近 64 个事件。认证响应可记录接口路径、HTTP 状态、返回码、后续认证服务、有限字段结构和固定关键词线索，不保存请求正文、头、密码、Cookie、票据、令牌或网关提示原文。它不自动判定密码过期，也不实现改密。问题出现后先复制文件，检查 `started_at` / `updated_at` 和程序版本，人工复核字段名/服务名后提供给维护者；不需要配置、会话文件、凭据库或完整终端日志。下一次带开关启动会覆盖报告；去掉开关不更新也不删除旧文件。写入失败会提示，截断见 `truncated` / `dropped_events`。详细范围见验证附件的 `docs/auth-diagnostics.md`。
+EC/aTrust 的诊断文件保留最近 64 个事件。认证响应可记录接口路径、HTTP 状态、返回码、后续认证服务、有限字段结构和固定关键词线索，不保存请求正文、头、密码、Cookie、票据、令牌或网关提示原文。它不自动判定密码过期，也不实现改密。问题出现后先复制文件，检查 `started_at` / `updated_at` 和程序版本，人工复核字段名/服务名后提供给维护者；不需要配置、会话文件、凭据库或完整终端日志。下一次带开关启动会覆盖报告；去掉开关不更新也不删除旧文件。写入失败会提示，截断见 `truncated` / `dropped_events`。详细范围见验证附件的 `docs/auth-diagnostics.md`。
+
+OpenVPN 使用同一个 `--auth-debug` 开关，终端实时显示 `[OpenVPN]` 进度，文件保留最近 128 个事件，包含连接阶段与耗时、实际连接地址、控制报文统计、TLS/证书/认证错误、系统网络错误码、换钥及断线原因。密码、私钥和服务端令牌不写入；分享文件前可对网络地址脱敏。具体字段见 `docs/openvpn.md`。
 
 连接就绪后默认显示最多 20 条授权资源。运行时添加 `--resources full` 显示全部，`--resources none` 隐藏；这些是命令行选项，不是 YAML 字段。`RESOURCE` 列分别显示 aTrust 应用名称/描述、分组名称/描述，以及 EC 名称/备注，名称为空也会保留非空描述。列表说明授权范围，没有主动探测业务可达性。
 
