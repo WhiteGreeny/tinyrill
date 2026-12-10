@@ -54,6 +54,22 @@ func TestSessionOnlyOnePendingChallenge(t *testing.T) {
 	<-done
 }
 
+func TestSessionAcceptsSerializedResponseMetadata(t *testing.T) {
+	h := NewSessionHandler(SessionOptions{Customer: "a", Generation: 7, Timeout: time.Minute, Responder: ResponderFunc(func(_ context.Context, c Challenge) (Response, error) {
+		data, err := json.Marshal(Response{Meta: c.Meta, Value: "123456"})
+		if err != nil {
+			return Response{}, err
+		}
+		var response Response
+		err = json.Unmarshal(data, &response)
+		return response, err
+	})})
+	response, err := h.HandleCodeChallenge(CodeChallenge{Kind: CodeSMS})
+	if err != nil || response.Code != "123456" {
+		t.Fatalf("serialized challenge response: %#v %v", response, err)
+	}
+}
+
 func TestNonInteractiveAndOversizeInputFail(t *testing.T) {
 	h := NewCLIHandler(CLIOptions{Never: true, Input: strings.NewReader("secret\n"), Output: &bytes.Buffer{}})
 	if _, err := h.HandleCodeChallenge(CodeChallenge{}); !errors.Is(err, terminal.ErrInteractionRequired) {

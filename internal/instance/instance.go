@@ -60,6 +60,13 @@ type Material struct {
 	TOTP        string
 	Certificate tls.Certificate
 }
+
+// Backend receives the session's authorized, domain-aware dial function. It
+// publishes no user-facing proxy listener and must retire streams on Clear.
+type Backend interface {
+	Set(client.DialContextFunc)
+	Clear()
+}
 type Failure struct {
 	Code int
 	Err  error
@@ -74,6 +81,7 @@ type owner struct {
 	resolver *resolve.Resolver
 	proxies  *serviceListeners
 	underlay *underlay.Dialer
+	backend  Backend
 }
 
 const (
@@ -115,6 +123,19 @@ func (r *recovery) schedule(p configs.Profile, err error, ready, resumed bool) b
 }
 
 func Run(ctx context.Context, p configs.Profile, material Material, ui Frontend) error {
+	return run(ctx, p, material, ui, nil)
+}
+
+func RunManaged(ctx context.Context, p configs.Profile, material Material, ui Frontend, backend Backend) error {
+	if backend == nil {
+		return &Failure{2, errors.New("managed connection requires a data backend")}
+	}
+	p.Managed = true
+	p.Listen = configs.Listen{}
+	return run(ctx, p, material, ui, backend)
+}
+
+func run(ctx context.Context, p configs.Profile, material Material, ui Frontend, backend Backend) error {
 	if err := p.ValidateForRun(); err != nil {
 		return &Failure{2, err}
 	}
@@ -149,6 +170,7 @@ func Run(ctx context.Context, p configs.Profile, material Material, ui Frontend)
 			return nil
 		}
 		var saved []byte
+		var err error
 		if p.Protocol != "openvpn" {
 			saved, err = directory.LoadSession(binding)
 		}
@@ -178,7 +200,10 @@ func Run(ctx context.Context, p configs.Profile, material Material, ui Frontend)
 			generation++
 			authDiagnostics = ui.AuthDiagnostics(generation)
 		}
-		connection, err := reserve(p)
+		connection := &owner{backend: backend}
+		if backend == nil {
+			connection, err = reserve(p)
+		}
 		if err != nil {
 			emit("failed", "listener_error")
 			return &Failure{2, err}
@@ -385,12 +410,23 @@ func (o *owner) start(ctx context.Context, p configs.Profile) error {
 	if p.Protocol == "openvpn" {
 		dialer = dial.NewTunnelDialer(o.stack, o.resolver)
 	}
-	o.proxies.Start(dialer, o.resolver, duration(p.Session.DialTimeout))
+	if o.backend != nil {
+		o.backend.Set(func(ctx context.Context, network, address string) (net.Conn, error) {
+			ctx, cancel := context.WithTimeout(ctx, duration(p.Session.DialTimeout))
+			defer cancel()
+			return dialer.Dial(ctx, network, address)
+		})
+	} else {
+		o.proxies.Start(dialer, o.resolver, duration(p.Session.DialTimeout))
+	}
 	return nil
 }
 
 func (o *owner) wait(ctx context.Context) error {
-	var clientErrors, stackErrors <-chan error
+	var clientErrors, stackErrors, proxyErrors <-chan error
+	if o.proxies != nil {
+		proxyErrors = o.proxies.Errors()
+	}
 	if source, ok := o.client.(interface{ Errors() <-chan error }); ok {
 		clientErrors = source.Errors()
 	}
@@ -400,7 +436,7 @@ func (o *owner) wait(ctx context.Context) error {
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
-	case err := <-o.proxies.Errors():
+	case err := <-proxyErrors:
 		return err
 	case err := <-clientErrors:
 		return err
@@ -420,6 +456,9 @@ func (o *owner) failureCause(fallback error) error {
 	return fallback
 }
 func (o *owner) close() {
+	if o.backend != nil {
+		o.backend.Clear()
+	}
 	if o.proxies != nil {
 		o.proxies.Close()
 	}

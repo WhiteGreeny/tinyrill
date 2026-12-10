@@ -18,7 +18,8 @@ import (
 	"github.com/mythologyli/zju-connect/log"
 )
 
-// CLIFrontend owns only foreground interaction and the optional password store.
+// CLIFrontend owns shared credential handling and the optional password store.
+// Managed workers supply Prompt and Responder to use the remote UI boundary.
 // Secret-store reads are delayed until the server actually requires a password.
 type CLIFrontend struct {
 	Profile             configs.Profile
@@ -38,6 +39,7 @@ type CLIFrontend struct {
 	waiting             func(string)
 	resumed             func()
 	Prompt              credentials.Prompt
+	Responder           authchallenge.Responder
 }
 
 func (f *CLIFrontend) Status(s Status) {
@@ -112,6 +114,9 @@ func (f *CLIFrontend) Password(ctx context.Context) (string, error) {
 
 func (f *CLIFrontend) Challenge(ctx context.Context, generation uint64, waiting func(string), resumed func()) authchallenge.Handler {
 	f.waiting, f.resumed = waiting, resumed
+	if f.Responder != nil && f.Profile.Auth.Interactive != "never" {
+		return authchallenge.NewSessionHandler(authchallenge.SessionOptions{Context: ctx, Customer: f.Profile.ID, Generation: generation, Timeout: duration(f.Profile.Auth.Timeout), Responder: f.Responder, OnWaiting: waiting, OnResumed: resumed})
+	}
 	path := f.Profile.Auth.CaptchaFile
 	if path == "" {
 		path = filepath.Join(f.Profile.Session.StateDir, "captcha.png")

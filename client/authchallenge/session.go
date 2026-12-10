@@ -15,19 +15,28 @@ type Metadata struct {
 	Expires    time.Time `json:"expires"`
 }
 
+// Matches compares deadlines without the process-local monotonic clock data
+// that is deliberately omitted when a challenge crosses the UI/IPC boundary.
+func (m Metadata) Matches(other Metadata) bool {
+	return m.Customer == other.Customer && m.Generation == other.Generation && m.ID == other.ID && m.Expires.Equal(other.Expires)
+}
+
 // Challenge and Response form the UI boundary. A response can only complete
 // its originating customer, session generation and single-use challenge.
 type Challenge struct {
-	Meta                           Metadata
-	Kind, Message, URL, OutputPath string
-	Image                          []byte
-	CanSkipSecondaryAuth           bool
+	Meta                 Metadata `json:"meta"`
+	Kind                 string   `json:"kind"`
+	Message              string   `json:"message"`
+	URL                  string   `json:"url,omitempty"`
+	OutputPath           string   `json:"output_path,omitempty"`
+	Image                []byte   `json:"image,omitempty"`
+	CanSkipSecondaryAuth bool     `json:"can_skip_secondary_auth,omitempty"`
 }
 type Response struct {
-	Meta              Metadata
-	Value             string
-	Click             ClickCaptchaResponse
-	SkipSecondaryAuth bool
+	Meta              Metadata             `json:"meta"`
+	Value             string               `json:"value"`
+	Click             ClickCaptchaResponse `json:"click"`
+	SkipSecondaryAuth bool                 `json:"skip_secondary_auth,omitempty"`
 }
 
 type Responder interface {
@@ -86,7 +95,7 @@ func (h *SessionHandler) exchange(c Challenge) (Response, error) {
 	if err := ctx.Err(); err != nil {
 		return Response{}, err
 	}
-	if response.Meta != c.Meta {
+	if !response.Meta.Matches(c.Meta) {
 		return Response{}, errors.New("authentication response belongs to a different challenge")
 	}
 	if h.options.OnResumed != nil {

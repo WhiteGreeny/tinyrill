@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>tinyrill · 连接管理</title><link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script></head>
+<body>
+<header><div><h1>tinyrill</h1><p>连接管理与组内分流</p></div><div class="actions"><span id="summary" role="status">正在连接管理器</span><button id="refresh">刷新</button><button id="stop-manager" class="quiet">停止后台管理</button></div></header>
+<main>
+<p id="notice" class="notice" role="status" aria-live="polite"></p>
+<nav aria-label="管理内容"><button data-tab="connections" class="selected">连接</button><button data-tab="groups">连接组</button><button data-tab="logs">日志</button></nav>
+<section id="connections" class="panel">
+<div class="section-heading"><div><h2>客户连接</h2><p>认证和会话各自独立，通过连接组提供代理入口。</p></div><div class="actions"><button id="start-all">启动全部</button><button id="stop-all">停止全部</button></div></div>
+<form id="add-connection" class="box form-grid"><label class="wide">客户 YAML 文件的完整路径<input name="config" required placeholder="例如 D:\tinyrill\customer-a.yaml" autocomplete="off"></label><label>加入连接组<select name="group" id="add-group"></select></label><div class="checks"><label><input type="checkbox" name="migrate">迁移旧配置，保留原代理端口</label><label><input type="checkbox" name="auto_connect">管理器启动时自动连接</label></div><button type="submit">登记连接</button></form>
+<div id="connection-list" class="cards"></div>
+</section>
+<section id="groups" class="panel" hidden>
+<div class="section-heading"><div><h2>连接组</h2><p>每个组拥有稳定的代理地址，规则按顺序选择成员连接。</p></div><button id="new-group">新建连接组</button></div>
+<div id="group-list" class="cards"></div>
+</section>
+<section id="logs" class="panel" hidden>
+<div class="section-heading"><div><h2>状态与分流日志</h2><p>显示最近记录，包含组、命中规则、连接和失败原因。</p></div><button id="refresh-logs">刷新日志</button></div>
+<div class="filters"><label>连接<select id="log-connection"></select></label><label>连接组<select id="log-group"></select></label></div><pre id="log-output" tabindex="0"></pre>
+</section>
+<footer>关闭此页面或退出托盘后，后台连接继续运行。停止后台管理会关闭所有组入口和连接。</footer>
+</main>
+<dialog id="group-dialog"><form id="group-form"><h2 id="group-title">连接组</h2><div class="form-grid"><label>组名称<input name="id" required maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9._-]*"></label><label>SOCKS5 监听地址<input name="socks5" placeholder="留空即关闭"></label><label>HTTP 监听地址<input name="http" placeholder="留空即关闭"></label></div><fieldset><legend>成员连接</legend><div id="group-members" class="checks"></div></fieldset><label>未命中规则时<select name="default" id="group-default"></select></label><h3>分流规则</h3><p class="hint">网段规则只匹配请求中已有的 IP；域名在选定连接后由该连接解析。端口留空表示不限。</p><div id="rule-list"></div><button id="add-rule" type="button">添加规则</button><label class="check"><input type="checkbox" name="disabled">停止此组入口</label><p id="group-error" class="error" role="alert"></p><div class="dialog-actions"><button type="button" data-close="group-dialog">取消</button><button type="submit" class="primary">保存连接组</button></div></form></dialog>
+<dialog id="auth-dialog"><form id="auth-form"><h2 id="auth-title">完成认证</h2><p id="auth-meta"></p><p id="auth-message"></p><a id="auth-link" target="_blank" rel="noreferrer noopener" hidden>打开外部认证页面</a><div id="captcha-wrap" hidden><img id="captcha-image" alt="认证验证码" draggable="false"><div id="captcha-points"></div></div><p id="point-count" hidden></p><button id="undo-point" type="button" hidden>撤销最后一个点</button><button id="refresh-captcha" type="button" hidden>更换验证码</button><label id="auth-value-label">认证内容<input id="auth-value" autocomplete="off"></label><label id="skip-label" class="check" hidden><input id="skip-auth" type="checkbox">请求跳过后续认证</label><p id="auth-error" class="error" role="alert"></p><div class="dialog-actions"><button type="button" data-close="auth-dialog">稍后处理</button><button id="auth-submit" type="submit" class="primary">提交认证</button></div></form></dialog>
+</body></html>

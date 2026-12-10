@@ -45,6 +45,24 @@ func TestCLIOnlyAcceptsExplicitYAMLCommands(t *testing.T) {
 	}
 }
 
+func TestManagementOnlyProfileWorksWithInspectionCommands(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "customer.yaml")
+	data := "schema_version: 1\nid: managed\nmode: easyconnect\nserver: example.invalid\nauth:\n  username: test\nlisten:\n  socks5: ''\n  http: ''\n"
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, command := range []string{"config-check", "auth-info"} {
+		var out, diagnostic bytes.Buffer
+		if code := runCLI(t.Context(), []string{command, "--config", path}, &out, &diagnostic); code != 0 {
+			t.Fatalf("%s: %d %s", command, code, diagnostic.String())
+		}
+	}
+	var out, diagnostic bytes.Buffer
+	if code := runCLI(t.Context(), []string{"run", "--config", path}, &out, &diagnostic); code != 2 || !strings.Contains(diagnostic.String(), "at least one proxy listener") {
+		t.Fatalf("foreground run lost its listener requirement: %d %s", code, diagnostic.String())
+	}
+}
+
 func TestOpenVPNCLICheckAndAuthInfo(t *testing.T) {
 	base := t.TempDir()
 	ca, cert, key := testcert.Client(t)

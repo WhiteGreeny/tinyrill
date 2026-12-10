@@ -50,6 +50,8 @@ func Reserve(httpAddr, socksAddr string) (*Listeners, error) {
 
 func (s *Listeners) Errors() <-chan error { return s.failures }
 
+func (s *Listeners) Done() <-chan struct{} { return s.ctx.Done() }
+
 func (s *Listeners) Start(d *dial.Dialer, resolver *resolve.Resolver, timeout time.Duration) {
 	if s.http != nil {
 		s.proxy = newHTTPProxyWithDial(s.wrapDial(d.Dial, timeout))

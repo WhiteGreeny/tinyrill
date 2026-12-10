@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -18,13 +17,12 @@ import (
 	"github.com/mythologyli/zju-connect/configs"
 	"github.com/mythologyli/zju-connect/internal/credentials"
 	"github.com/mythologyli/zju-connect/internal/instance"
-	"github.com/mythologyli/zju-connect/internal/securefile"
+	"github.com/mythologyli/zju-connect/internal/management"
 	"github.com/mythologyli/zju-connect/internal/state"
 	"github.com/mythologyli/zju-connect/internal/terminal"
 	"github.com/mythologyli/zju-connect/internal/tlspolicy"
 	"github.com/mythologyli/zju-connect/log"
 	"github.com/mythologyli/zju-connect/underlay"
-	"golang.org/x/crypto/pkcs12"
 )
 
 var Version = "dev"
@@ -33,10 +31,13 @@ var Commit = "unknown"
 func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	if handled, code := management.LaunchDesktop(ctx, os.Args[1:]); handled {
+		os.Exit(code)
+	}
 	os.Exit(runCLI(ctx, os.Args[1:], os.Stdout, os.Stderr))
 }
 
-const usage = `tinyrill — one customer VPN per process
+const usage = `tinyrill — customer VPN connections and group proxies
 
   tinyrill run --config customer.yaml [--resources summary|full|none]
                [--auth-debug] [--resource-debug] [--resource-debug-values]
@@ -44,6 +45,9 @@ const usage = `tinyrill — one customer VPN per process
   tinyrill config-check --config customer.yaml
   tinyrill credentials status|set|delete --config customer.yaml
   tinyrill session clear --config customer.yaml
+  tinyrill manager help
+  tinyrill manager start|ui
+  tinyrill tray start
   tinyrill version
 
 Secrets are read from the terminal, an explicit secret file, or the selected
@@ -54,6 +58,9 @@ Exit codes: 0 stopped/success; 2 config/listener; 3 interaction required;
 
 func runCLI(ctx context.Context, args []string, out, diagnostic io.Writer) int {
 	log.Init()
+	if code, handled := management.RunCLI(ctx, args, out, diagnostic, Version, Commit); handled {
+		return code
+	}
 	if len(args) == 0 || args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
 		fmt.Fprint(out, usage)
 		return 0
@@ -104,7 +111,11 @@ func runCLI(ctx context.Context, args []string, out, diagnostic io.Writer) int {
 	if resourceMode != "summary" && resourceMode != "full" && resourceMode != "none" {
 		return cliError(diagnostic, 2, errors.New("--resources must be summary, full or none"))
 	}
-	p, err := configs.LoadProfile(*path)
+	loadProfile := configs.LoadProfile
+	if command != "run" {
+		loadProfile = configs.LoadManagedProfile
+	}
+	p, err := loadProfile(*path)
 	if err != nil {
 		return cliError(diagnostic, 2, err)
 	}
@@ -244,36 +255,7 @@ func credentialCommand(ctx context.Context, p configs.Profile, action string, ou
 }
 
 func loadMaterial(ctx context.Context, p configs.Profile, diagnostic io.Writer) (instance.Material, error) {
-	var material instance.Material
-	var err error
-	if p.Auth.TOTPSecretFile != "" {
-		material.TOTP, err = instance.ReadSecret(p.Auth.TOTPSecretFile)
-		if err != nil {
-			return material, err
-		}
-	}
-	if p.Auth.CertificateFile != "" {
-		data, err := securefile.ReadLimited(p.Auth.CertificateFile, 4<<20)
-		if err != nil {
-			return material, err
-		}
-		defer clear(data)
-		var password string
-		if p.Auth.CertificatePasswordFile != "" {
-			password, err = instance.ReadSecret(p.Auth.CertificatePasswordFile)
-		} else {
-			password, err = promptFor(p, diagnostic)(ctx, "Client certificate password (empty if none):")
-		}
-		if err != nil {
-			return material, err
-		}
-		key, cert, err := pkcs12.Decode(data, password)
-		if err != nil {
-			return material, errors.New("cannot decrypt client PKCS#12 certificate")
-		}
-		material.Certificate = tls.Certificate{Certificate: [][]byte{cert.Raw}, PrivateKey: key, Leaf: cert}
-	}
-	return material, nil
+	return instance.LoadMaterial(ctx, p, promptFor(p, diagnostic))
 }
 
 func authInfo(ctx context.Context, p configs.Profile, out, diagnostic io.Writer) int {

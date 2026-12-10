@@ -1,0 +1,19 @@
+# 组配置示例：先登记客户，再将 members 和 target 改为实际连接 ID。
+# 使用 tinyrill group put --file examples/group-default.yaml 应用。
+id: default
+listen:
+  socks5: "127.0.0.1:1080"
+  http: "" # 留空关闭 HTTP 入口。
+members:
+  - customer-a
+  - customer-b
+rules:
+  - name: customer-a-domains
+    domain_suffix: a.internal
+    target: customer-a
+  - name: customer-b-web
+    cidr: 10.20.0.0/16
+    ports: [80, 443]
+    target: customer-b
+default: REJECT
+disabled: false

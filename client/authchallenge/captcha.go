@@ -18,6 +18,16 @@ import (
 
 var ErrRefreshCaptcha = errors.New("captcha refresh requested")
 
+// ValidateClickResponse is shared by the local callback and managed frontends.
+func ValidateClickResponse(image []byte, response ClickCaptchaResponse) error {
+	return validateImagePoints(image, response)
+}
+
+func ValidateImage(data []byte) error {
+	_, err := imageSize(data)
+	return err
+}
+
 const captchaPageHTML = `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>tinyrill 验证码</title><style>body{font:16px system-ui;max-width:800px;margin:40px auto;padding:16px;background:#f4f5f6;color:#18212b}main{background:white;padding:24px;border-radius:12px}#wrap{position:relative;display:inline-block;max-width:100%}img{display:block;max-width:100%;cursor:crosshair}.point{position:absolute;border-radius:50%;background:#006bc8;color:white;width:24px;height:24px;text-align:center;line-height:24px;transform:translate(-50%,-50%);pointer-events:none}button{font:inherit;padding:8px 16px;margin:12px 6px 0 0}#status{min-height:24px}</style>
 <main><h1>按顺序点选验证码</h1><p>{{.Customer}} · 会话 {{.Generation}}</p><div id="wrap"><img id="picture" src="image" alt="验证码" draggable="false"></div><p id="status">请点击图片指定的位置</p><button id="undo">撤销</button><button id="clear">清除</button><button id="refresh">换一张</button><button id="submit">提交</button></main>

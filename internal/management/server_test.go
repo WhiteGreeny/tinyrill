@@ -1,0 +1,86 @@
+package management
+
+import (
+	"context"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/mythologyli/zju-connect/configs"
+	"github.com/mythologyli/zju-connect/internal/securefile"
+	"go.yaml.in/yaml/v3"
+)
+
+func TestManagerServerLifecycleAndEmbeddedPage(t *testing.T) {
+	dir := t.TempDir()
+	config := configs.DefaultManager()
+	config.Groups[0].Listen = configs.Listen{}
+	data, err := yaml.Marshal(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := securefile.Write(filepath.Join(dir, "manager.yaml"), data); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	finished := make(chan error, 1)
+	go func() { finished <- Serve(ctx, dir) }()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case err := <-finished:
+			if err != nil {
+				t.Error(err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Error("manager did not shut down")
+		}
+	})
+	var client *Client
+	awaitCondition(t, func() bool {
+		candidate, err := Connect(dir)
+		if err != nil {
+			return false
+		}
+		probe, stop := context.WithTimeout(ctx, time.Second)
+		_, err = candidate.Snapshot(probe)
+		stop()
+		if err != nil {
+			candidate.Close()
+			return false
+		}
+		client = candidate
+		return true
+	})
+	defer client.Close()
+	for _, path := range []string{"/", "/app.js", "/style.css"} {
+		response, err := client.http.Get("http://" + client.Endpoint.Address + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(response.Body)
+		response.Body.Close()
+		if err != nil || response.StatusCode != http.StatusOK || len(body) == 0 {
+			t.Fatalf("page %s: %s %v", path, response.Status, err)
+		}
+		if strings.Contains(string(body), client.Endpoint.Token) {
+			t.Fatal("management token appeared in a public asset")
+		}
+	}
+	var result map[string]string
+	if err := client.Call(ctx, http.MethodPost, "/api/connections", AddConnection{Config: customerFile(t, dir, "local")}, &result); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := client.Snapshot(ctx)
+	if err != nil || len(snapshot.Connections) != 1 || snapshot.Connections[0].Status.State != "stopped" {
+		t.Fatalf("registration: %#v %v", snapshot, err)
+	}
+	if err := client.Call(ctx, http.MethodPost, "/api/stop", struct{}{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	awaitCondition(t, func() bool { _, err := os.Stat(filepath.Join(dir, "endpoint.json")); return os.IsNotExist(err) })
+}

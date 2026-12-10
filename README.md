@@ -1,6 +1,8 @@
 # tinyrill
 
-面向多客户场景的 EC / aTrust / OpenVPN 精简客户端，fork 自 [zju-connect](https://github.com/Mythologyli/zju-connect)。每个进程连接一个客户，提供 HTTP 代理和 SOCKS5 TCP CONNECT；应用选择和系统流量接管交给上层代理软件。
+面向多客户场景的 EC / aTrust / OpenVPN 精简客户端，fork 自 [zju-connect](https://github.com/Mythologyli/zju-connect)。支持前台单连接和后台多连接管理，每个连接进程服务一个客户，通过 HTTP 代理和 SOCKS5 TCP CONNECT 提供访问；应用选择和系统流量接管交给上层代理软件。
+
+[连接组与后台管理](docs/manager.md)支持按组提供代理地址、组内分流、后台认证、Windows 托盘和登录后自动启动。
 
 使用 [OpenVPN 模式](docs/openvpn.md)时，配置 `mode: openvpn` 和 `ovpn_file`。该模式支持部分 `.ovpn` 指令，使用用户态网络栈，不创建系统 TUN，也不修改主机路由或 DNS。OpenVPN 模式不检查应用资源 ACL。
 
@@ -18,9 +20,11 @@ tinyrill run --config customer.yaml
 
 `run` 前台运行，Ctrl+C 关闭当前客户连接。相对路径以 YAML 文件所在目录为基准。未知字段、重复键、类型不匹配、YAML 标签/别名和明文 password 字段都会被拒绝。旧 TOML、密码命令行参数和环境变量覆盖已删除。
 
+后台管理模式使用 `tinyrill manager ui` 打开本地管理页面；Windows 可执行 `./tinyrill.exe tray start`，也可以直接双击程序打开托盘。登记已有客户 YAML 后，按组设置代理入口，并分别启动和认证连接。迁移旧端口、组规则及登录启动设置见[后台管理说明](docs/manager.md)。
+
 aTrust 的 `auth-info` 查询网关支持的认证域和方式，不执行登录。EC 的该命令只列出本实现的主认证方式，并明确标记未进行网关发现。用户名/密码以外还保留短信、TOTP、图片/点选验证码、CAS/OAuth2 和 EC 客户端证书的协议路径；客户定制认证需实测。
 
-默认监听回环地址。每个客户使用独立端口、状态目录和凭据标识；同一状态目录的第二个进程会被拒绝。标准输出为 JSON 状态事件，诊断和交互显示在标准错误。`ready` 表示认证、网络栈和监听器已完成初始化，实际业务权限仍由网关资源决定。
+前台模式默认监听回环地址，每个客户使用独立端口；托管模式由组持有端口。两种模式都保留独立的客户状态目录和凭据标识，同一状态目录的第二个进程会被拒绝。前台标准输出为 JSON 状态事件，诊断和交互显示在标准错误。`ready` 表示连接初始化完成；托管模式另行记录组入口状态。实际业务权限仍由网关资源决定。
 
 连接就绪后默认展示最多 20 条授权资源及代理监听地址。添加 `--resources full` 查看完整列表，或 `--resources none` 关闭展示。`RESOURCE` 列分别显示 aTrust 的应用名称/描述、分组名称/描述，或 EC 的名称/备注；名称为空时仍显示非空描述或备注，所有说明字段都为空才显示 `-`。各字段独立保留，不参与授权匹配。列表说明授权范围，未探测业务可达性；UDP/ICMP 条目不能通过当前 TCP 代理访问。
 
@@ -49,7 +53,7 @@ tinyrill session clear --config customer.yaml
 
 ## 网络和 TLS
 
-业务连接只经当前客户的 VPN。未授权资源、不支持的 IPv6、DNS 失败或会话断开都会返回错误，无本地直连或公共 DNS 兜底。业务域名使用网关资源及 VPN 内 DNS；可用 `dns.servers` 指定通过该 VPN 访问的解析器。`dns.mode` 目前只接受 `vpn`。可通过每客户的 `dns.hosts` 配置精确域名或 `+.` 后缀到 IPv4 的静态映射，精确优先、最长后缀次之；映射不新增资源权限。网关控制连接单独使用基础网络。配置与日志见 [参考](docs/configuration.md)，IP/域名结果不同的排障见 [mihomo 指引](docs/mihomo.md)。
+前台单连接模式的业务请求经当前客户的 VPN；托管模式由组规则选择成员连接或显式配置的 `DIRECT`/`REJECT`。选中 VPN 后，未授权资源、不支持的 IPv6、DNS 失败或会话断开都会返回错误，无本地直连或公共 DNS 兜底。业务域名使用所选连接的网关资源及 VPN 内 DNS；可用 `dns.servers` 指定通过该 VPN 访问的解析器。`dns.mode` 目前只接受 `vpn`。可通过每客户的 `dns.hosts` 配置精确域名或 `+.` 后缀到 IPv4 的静态映射，精确优先、最长后缀次之；映射不新增资源权限。网关控制连接通过系统网络访问，实际路径受系统路由和外部分流规则影响，也可以经另一个 VPN 到达服务端。配置与日志见 [参考](docs/configuration.md)，路径配置及 IP/域名结果不同的排障见 [mihomo 指引](docs/mihomo.md)。
 
 SOCKS5 客户端应使用 `socks5h` 传递域名。仅支持 TCP CONNECT；没有 SOCKS5 UDP/BIND、系统 TUN、Shadowsocks、主机路由/DNS 修改或通用端口转发。保留 VPN L3 所需的 gVisor 用户态栈和内部 UDP/DNS。
 

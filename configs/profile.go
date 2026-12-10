@@ -41,6 +41,7 @@ type Profile struct {
 	EasyConnect    EasyConnect      `yaml:"easyconnect"`
 	ATrust         ATrust           `yaml:"atrust"`
 	Debug          bool             `yaml:"debug"`
+	Managed        bool             `yaml:"-" json:"-"`
 }
 
 type Auth struct {
@@ -67,8 +68,8 @@ type Credentials struct {
 	VaultFile string `yaml:"vault_file"`
 }
 type Listen struct {
-	SOCKS5 string `yaml:"socks5"`
-	HTTP   string `yaml:"http"`
+	SOCKS5 string `yaml:"socks5" json:"socks5"`
+	HTTP   string `yaml:"http" json:"http"`
 }
 type DNS struct {
 	Mode    string            `yaml:"mode"`
@@ -116,6 +117,16 @@ func profileDefaults() Profile {
 }
 
 func LoadProfile(path string) (Profile, error) {
+	return loadProfile(path, false)
+}
+
+// LoadManagedProfile permits profiles without public listeners. The manager
+// owns the group listeners; customer identity and relative paths are retained.
+func LoadManagedProfile(path string) (Profile, error) {
+	return loadProfile(path, true)
+}
+
+func loadProfile(path string, managed bool) (Profile, error) {
 	extension := strings.ToLower(filepath.Ext(path))
 	if extension != ".yaml" && extension != ".yml" {
 		return Profile{}, errors.New("configuration must use .yaml or .yml")
@@ -128,10 +139,14 @@ func LoadProfile(path string) (Profile, error) {
 	if err != nil {
 		return Profile{}, err
 	}
-	return ParseProfile(data, filepath.Dir(absolute))
+	return parseProfile(data, filepath.Dir(absolute), managed)
 }
 
 func ParseProfile(data []byte, baseDir string) (Profile, error) {
+	return parseProfile(data, baseDir, false)
+}
+
+func parseProfile(data []byte, baseDir string, managed bool) (Profile, error) {
 	if len(data) == 0 || len(data) > MaxConfigBytes {
 		return Profile{}, errors.New("configuration is empty or exceeds 64 KiB")
 	}
@@ -152,6 +167,7 @@ func ParseProfile(data []byte, baseDir string) (Profile, error) {
 		return Profile{}, err
 	}
 	profile := profileDefaults()
+	profile.Managed = managed
 	if err := document.Decode(&profile); err != nil {
 		return Profile{}, errors.New("invalid configuration field type")
 	}
@@ -367,7 +383,7 @@ func (p *Profile) Validate() error {
 		}
 		p.Server = server
 	}
-	if p.Listen.HTTP == "" && p.Listen.SOCKS5 == "" {
+	if !p.Managed && p.Listen.HTTP == "" && p.Listen.SOCKS5 == "" {
 		return errors.New("at least one proxy listener is required")
 	}
 	for _, address := range []string{p.Listen.HTTP, p.Listen.SOCKS5} {

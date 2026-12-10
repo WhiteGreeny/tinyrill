@@ -62,9 +62,9 @@ type ClickCaptchaChallenge struct {
 }
 
 type ClickCaptchaResponse struct {
-	Points []Point
-	Width  int
-	Height int
+	Points []Point `json:"points"`
+	Width  int     `json:"width"`
+	Height int     `json:"height"`
 }
 
 type ExternalLoginKind string
