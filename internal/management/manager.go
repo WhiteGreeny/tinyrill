@@ -45,8 +45,53 @@ type GroupView struct {
 type Snapshot struct {
 	SchemaVersion int              `json:"schema_version"`
 	PID           int              `json:"pid"`
+	SummaryState  string           `json:"summary_state"`
 	Connections   []ConnectionView `json:"connections"`
 	Groups        []GroupView      `json:"groups"`
+}
+
+// A listening group can accept clients even when none of its VPN connections is ready.
+// Only a ready connection should turn the overall indicator green.
+func (s Snapshot) summaryState() string {
+	state := "stopped"
+	consider := func(candidate string) {
+		if summaryPriority(candidate) > summaryPriority(state) {
+			state = candidate
+		}
+	}
+	for _, g := range s.Groups {
+		consider(g.State)
+	}
+	for _, c := range s.Connections {
+		consider(c.Status.State)
+		if c.PendingAuth {
+			consider("waiting_auth")
+		}
+	}
+	return state
+}
+
+const (
+	summaryInactive = iota
+	summaryReady
+	summaryTransition
+	summaryWaitingAuth
+	summaryFailure
+)
+
+func summaryPriority(state string) int {
+	switch state {
+	case "failed", "listener_error":
+		return summaryFailure
+	case "waiting_auth":
+		return summaryWaitingAuth
+	case "starting", "idle", "connecting", "authenticating", "reconnecting", "stopping":
+		return summaryTransition
+	case "ready":
+		return summaryReady
+	default:
+		return summaryInactive
+	}
 }
 
 type connectionState struct {
@@ -138,6 +183,7 @@ func (m *Manager) snapshot() Snapshot {
 			result.Groups = append(result.Groups, GroupView{Config: g, State: "starting"})
 		}
 	}
+	result.SummaryState = result.summaryState()
 	return result
 }
 

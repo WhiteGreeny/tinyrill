@@ -5,7 +5,7 @@ import (
 	"net/http"
 )
 
-//go:embed web/index.html web/app.js web/style.css
+//go:embed web/index.html web/app.js web/style.css web/logo.svg web/logo-light.svg web/favicon.ico
 var pageFiles embed.FS
 
 func servePage(w http.ResponseWriter, r *http.Request) bool {
@@ -17,6 +17,10 @@ func servePage(w http.ResponseWriter, r *http.Request) bool {
 		name, contentType = "web/app.js", "text/javascript; charset=utf-8"
 	case "/style.css":
 		name, contentType = "web/style.css", "text/css; charset=utf-8"
+	case "/logo.svg", "/logo-light.svg":
+		name, contentType = "web"+r.URL.Path, "image/svg+xml"
+	case "/favicon.ico":
+		name, contentType = "web/favicon.ico", "image/x-icon"
 	default:
 		return false
 	}

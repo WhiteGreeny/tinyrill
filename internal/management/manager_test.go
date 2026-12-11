@@ -38,6 +38,34 @@ func testManager(t *testing.T) *Manager {
 	return m
 }
 
+func TestSnapshotSummaryState(t *testing.T) {
+	for _, tc := range []struct {
+		group       string
+		connections []string
+		pendingAuth bool // On the first connection.
+		want        string
+	}{
+		{"listening", nil, false, "stopped"},
+		{"listening", []string{"stopped", "ready"}, false, "ready"},
+		{"starting", []string{"ready"}, false, "starting"},
+		{"listening", []string{"reconnecting", "ready"}, false, "reconnecting"},
+		{"listening", []string{"authenticating", "ready"}, true, "waiting_auth"},
+		{"listening", []string{"ready", "waiting_auth"}, false, "waiting_auth"},
+		{"listening", []string{"waiting_auth", "failed"}, true, "failed"},
+		{"listener_error", []string{"ready"}, false, "listener_error"},
+	} {
+		s := Snapshot{Groups: []GroupView{{State: tc.group}}}
+		for i, state := range tc.connections {
+			s.Connections = append(s.Connections, ConnectionView{
+				Status: instance.Status{State: state}, PendingAuth: i == 0 && tc.pendingAuth,
+			})
+		}
+		if got := s.summaryState(); got != tc.want {
+			t.Errorf("group %s, connections %v, pending auth %t: got %s, want %s", tc.group, tc.connections, tc.pendingAuth, got, tc.want)
+		}
+	}
+}
+
 func customerFile(t *testing.T, dir, id string) string {
 	t.Helper()
 	path := filepath.Join(dir, id+".yaml")

@@ -1,26 +1,116 @@
-<!doctype html>
-<html lang="zh-CN">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>tinyrill · 连接管理</title><link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script></head>
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>tinyrill — 连接管理与组内分流</title>
+  <link rel="icon" href="/favicon.ico">
+  <link rel="icon" type="image/svg+xml" sizes="any" href="/logo.svg">
+  <link rel="icon" type="image/svg+xml" sizes="any" href="/logo-light.svg" media="(prefers-color-scheme: dark)">
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
 <body>
-<header><div><h1>tinyrill</h1><p>连接管理与组内分流</p></div><div class="actions"><span id="summary" role="status">正在连接管理器</span><button id="refresh">刷新</button><button id="stop-manager" class="quiet">停止后台管理</button></div></header>
-<main>
-<p id="notice" class="notice" role="status" aria-live="polite"></p>
-<nav aria-label="管理内容"><button data-tab="connections" class="selected">连接</button><button data-tab="groups">连接组</button><button data-tab="logs">日志</button></nav>
-<section id="connections" class="panel">
-<div class="section-heading"><div><h2>客户连接</h2><p>认证和会话各自独立，通过连接组提供代理入口。</p></div><div class="actions"><button id="start-all">启动全部</button><button id="stop-all">停止全部</button></div></div>
-<form id="add-connection" class="box form-grid"><label class="wide">客户 YAML 文件的完整路径<input name="config" required placeholder="例如 D:\tinyrill\customer-a.yaml" autocomplete="off"></label><label>加入连接组<select name="group" id="add-group"></select></label><div class="checks"><label><input type="checkbox" name="migrate">迁移旧配置，保留原代理端口</label><label><input type="checkbox" name="auto_connect">管理器启动时自动连接</label></div><button type="submit">登记连接</button></form>
-<div id="connection-list" class="cards"></div>
-</section>
-<section id="groups" class="panel" hidden>
-<div class="section-heading"><div><h2>连接组</h2><p>每个组拥有稳定的代理地址，规则按顺序选择成员连接。</p></div><button id="new-group">新建连接组</button></div>
-<div id="group-list" class="cards"></div>
-</section>
-<section id="logs" class="panel" hidden>
-<div class="section-heading"><div><h2>状态与分流日志</h2><p>显示最近记录，包含组、命中规则、连接和失败原因。</p></div><button id="refresh-logs">刷新日志</button></div>
-<div class="filters"><label>连接<select id="log-connection"></select></label><label>连接组<select id="log-group"></select></label></div><pre id="log-output" tabindex="0"></pre>
-</section>
-<footer>关闭此页面或退出托盘后，后台连接继续运行。停止后台管理会关闭所有组入口和连接。</footer>
-</main>
-<dialog id="group-dialog"><form id="group-form"><h2 id="group-title">连接组</h2><div class="form-grid"><label>组名称<input name="id" required maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9._-]*"></label><label>SOCKS5 监听地址<input name="socks5" placeholder="留空即关闭"></label><label>HTTP 监听地址<input name="http" placeholder="留空即关闭"></label></div><fieldset><legend>成员连接</legend><div id="group-members" class="checks"></div></fieldset><label>未命中规则时<select name="default" id="group-default"></select></label><h3>分流规则</h3><p class="hint">网段规则只匹配请求中已有的 IP；域名在选定连接后由该连接解析。端口留空表示不限。</p><div id="rule-list"></div><button id="add-rule" type="button">添加规则</button><label class="check"><input type="checkbox" name="disabled">停止此组入口</label><p id="group-error" class="error" role="alert"></p><div class="dialog-actions"><button type="button" data-close="group-dialog">取消</button><button type="submit" class="primary">保存连接组</button></div></form></dialog>
-<dialog id="auth-dialog"><form id="auth-form"><h2 id="auth-title">完成认证</h2><p id="auth-meta"></p><p id="auth-message"></p><a id="auth-link" target="_blank" rel="noreferrer noopener" hidden>打开外部认证页面</a><div id="captcha-wrap" hidden><img id="captcha-image" alt="认证验证码" draggable="false"><div id="captcha-points"></div></div><p id="point-count" hidden></p><button id="undo-point" type="button" hidden>撤销最后一个点</button><button id="refresh-captcha" type="button" hidden>更换验证码</button><label id="auth-value-label">认证内容<input id="auth-value" autocomplete="off"></label><label id="skip-label" class="check" hidden><input id="skip-auth" type="checkbox">请求跳过后续认证</label><p id="auth-error" class="error" role="alert"></p><div class="dialog-actions"><button type="button" data-close="auth-dialog">稍后处理</button><button id="auth-submit" type="submit" class="primary">提交认证</button></div></form></dialog>
-</body></html>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button type="button" class="brand" data-action="view" data-view="connections" aria-label="tinyrill 客户连接">
+          <span class="brand-mark" aria-hidden="true"></span>
+          <span class="brand-name">tinyrill</span>
+        </button>
+        <span class="nav-divider" aria-hidden="true"></span>
+        <nav class="nav-tabs" aria-label="主导航">
+          <button type="button" class="nav-tab active" data-action="view" data-view="connections" aria-current="page">
+            连接 <span class="tab-count" id="tabConnCount">—</span>
+          </button>
+          <button type="button" class="nav-tab" data-action="view" data-view="groups">
+            连接组 <span class="tab-count" id="tabGroupCount">—</span>
+          </button>
+          <button type="button" class="nav-tab" data-action="view" data-view="logs">日志</button>
+        </nav>
+      </div>
+      <div class="topbar-right">
+        <div class="daemon-pill" title="后台管理器状态" role="status">
+          <span class="status-dot dot-stopped" id="daemonDot"></span>
+          <span class="mono" id="daemonText">正在读取状态</span>
+        </div>
+        <button type="button" class="btn-icon" data-action="refresh" title="刷新状态" aria-label="刷新状态">
+          <svg id="refreshSvg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
+        </button>
+        <button type="button" class="btn-icon" data-action="theme" title="切换浅色 / 深色主题" aria-label="切换主题" id="themeBtn"></button>
+        <button type="button" class="btn btn-danger-outline" data-action="stop-manager" data-online>停止后台</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="stage">
+    <p id="managerNotice" class="manager-notice" role="status" aria-live="polite" hidden></p>
+    <noscript><p class="manager-notice">请启用 JavaScript 后使用管理页面。</p></noscript>
+    <section id="view-connections" class="view-section active">
+      <div class="page-header">
+        <div>
+          <h1 class="page-title">客户连接</h1>
+          <p class="page-subtitle">认证和会话各自独立，通过连接组提供稳定代理入口。</p>
+        </div>
+        <div class="page-actions">
+          <button type="button" class="btn btn-ghost" data-action="connection-start" data-id="all" data-resource="all" data-online>全部启动</button>
+          <button type="button" class="btn btn-ghost" data-action="stop-all" data-resource="all" data-online>全部停止</button>
+          <button type="button" class="btn btn-primary" data-action="register" data-online>+ 登记连接</button>
+        </div>
+      </div>
+      <div class="panel">
+        <div class="conn-head" aria-hidden="true">
+          <span>连接与配置</span><span>所属组</span><span>自动连接</span><span>状态</span><span class="text-right">操作</span>
+        </div>
+        <div id="connectionsList"><div class="empty-state">正在读取连接列表…</div></div>
+        <div class="panel-footer-strip" id="activeProxiesStrip">正在读取代理入口…</div>
+      </div>
+    </section>
+
+    <section id="view-groups" class="view-section">
+      <div class="page-header">
+        <div>
+          <h1 class="page-title">连接组</h1>
+          <p class="page-subtitle">每个组拥有稳定的代理地址，规则按顺序选择成员连接。</p>
+        </div>
+        <div class="page-actions">
+          <button type="button" class="btn btn-primary" data-action="group-new" data-online>+ 新建连接组</button>
+        </div>
+      </div>
+      <div class="groups-grid" id="groupsGrid"></div>
+    </section>
+
+    <section id="view-logs" class="view-section">
+      <div class="page-header">
+        <div>
+          <h1 class="page-title">状态与分流日志</h1>
+          <p class="page-subtitle">显示最近连接状态、命中规则、目标地址与失败原因。</p>
+        </div>
+        <div class="page-actions">
+          <select class="field-select mono" id="logConnSelect" aria-label="筛选连接"><option value="">全部连接</option></select>
+          <select class="field-select mono" id="logGroupSelect" aria-label="筛选连接组"><option value="">全部连接组</option></select>
+          <div class="segmented" aria-label="日志类型">
+            <button type="button" class="seg-btn active" data-action="log-filter" data-filter="all" aria-pressed="true">全部</button>
+            <button type="button" class="seg-btn" data-action="log-filter" data-filter="error" aria-pressed="false" title="按日志中的失败、错误和超时信息筛选">仅异常</button>
+          </div>
+          <button type="button" class="btn btn-outline" data-action="refresh-logs">刷新</button>
+        </div>
+      </div>
+      <p class="inline-error" id="logError" role="status" hidden></p>
+      <div class="terminal-card">
+        <div class="terminal-bar">
+          <span class="mono" id="logSummaryBar">全部连接 · 全部连接组 · 共 0 条</span>
+          <button type="button" class="btn-ghost btn-sm copy-logs" data-action="copy-logs">复制全部</button>
+        </div>
+        <div class="terminal-body" id="logsBody" tabindex="0" aria-label="日志记录"><div class="empty-state">选择日志页面后加载记录</div></div>
+      </div>
+    </section>
+    <footer class="stage-footer">关闭此页面或退出托盘后，后台连接继续运行；停止后台管理将关闭所有组入口和连接。</footer>
+  </main>
+
+  <dialog class="modal-backdrop" id="modalBackdrop" aria-labelledby="modalTitle">
+    <div class="modal-dialog" id="modalDialog"></div>
+  </dialog>
+  <div class="toast-wrap" id="toastWrap" role="status" aria-live="polite"></div>
+</body>
+</html>

@@ -1,306 +1,685 @@
 'use strict';
+
 const $ = id => document.getElementById(id);
+const escapeHTML = value => String(value ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'}[ch]));
 const fragment = new URLSearchParams(location.hash.slice(1));
-if (fragment.has('token')) sessionStorage.setItem('tinyrill-token', fragment.get('token'));
+let token = fragment.get('token') || '';
+try {
+  if (token) sessionStorage.setItem('tinyrill-token', token);
+  else token = sessionStorage.getItem('tinyrill-token') || '';
+} catch { /* The fragment token also works when browser storage is disabled. */ }
 const initialConnection = fragment.get('connection');
-history.replaceState(null, '', location.pathname);
-const token = sessionStorage.getItem('tinyrill-token');
-let snapshot = {connections: [], groups: []}, currentTab = 'connections', refreshing = false, activeChallenge = null, authConnection = '', points = [], ruleRows = [];
+history.replaceState(null, '', location.pathname + location.search);
+
 const states = {stopped:'已停止', starting:'正在启动', idle:'初始化', connecting:'正在连接', authenticating:'正在认证', waiting_auth:'等待认证', ready:'已就绪', failed:'失败', stopping:'正在停止', reconnecting:'正在重连', listening:'正在监听', listener_error:'监听失败'};
-function node(tag, text, className) { const n = document.createElement(tag); if (text !== undefined) n.textContent = text; if (className) n.className = className; return n; }
-function notice(text, error = false) { $('notice').textContent = text; $('notice').className = error ? 'notice error' : 'notice'; }
-async function api(path, body) {
-  if (!token) throw Error('请运行 tinyrill manager ui，或从托盘打开管理界面。');
-  const response = await fetch('/api/' + path, {method: body === undefined ? 'GET' : 'POST', headers: {'Authorization':'Bearer '+token, ...(body === undefined ? {} : {'Content-Type':'application/json'})}, body: body === undefined ? undefined : JSON.stringify(body)});
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw Error(data.error || (response.status === 401 ? '管理器已经重新启动，请从托盘重新打开页面。' : '请求失败：' + response.status));
-  return data;
+const svg = (paths, size = 15, stroke = 1.9) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${stroke}" stroke-linecap="round" aria-hidden="true">${paths}</svg>`;
+const icons = {
+  copy: svg('<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>', 12, 2),
+  trash: svg('<polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>', 14),
+  moon: svg('<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>'),
+  sun: svg('<circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/>')
+};
+let snapshot = {connections: [], groups: []};
+let currentView = 'connections', managerState = 'loading', stopRequested = false;
+let renderedSnapshot = '', statusRequest = null, modal = null;
+let logRecords = [], logFilter = 'all', logRequest = null, logRequestNumber = 0;
+let logSelection = '', renderedLogs = '', logsLoaded = false;
+const busyResources = new Set();
+
+function node(tag, text, className) {
+  const element = document.createElement(tag);
+  if (text !== undefined) element.textContent = text;
+  if (className) element.className = className;
+  return element;
 }
-function button(text, fn, className) { const b = node('button', text, className); b.type = 'button'; b.onclick = async () => { b.disabled = true; try { await fn(); } catch (e) { notice(e.message, true); } finally { b.disabled = false; } }; return b; }
-function options(select, choices, selected) { select.replaceChildren(); for (const [value, label] of choices) { const o = node('option', label); o.value = value; select.append(o); } if (choices.some(([v]) => v === selected)) select.value = selected; }
-async function connectionAction(id, action, extra = {}) { await api('connection-action', {id, action, ...extra}); await refresh(); }
-async function groupAction(id, action) { await api('group-action', {id, action}); await refresh(); }
+function button(action, label, {id = '', icon = '', className = 'btn btn-ghost btn-sm', online = true, resource = ''} = {}) {
+  return `<button type="button" class="${className}" data-action="${action}" data-id="${escapeHTML(id)}" data-resource="${escapeHTML(resource)}" ${online ? 'data-online' : ''} title="${escapeHTML(label)}" aria-label="${escapeHTML(label)}">${icon || escapeHTML(label)}</button>`;
+}
+function setOptions(select, choices, selected = select.value) {
+  const html = choices.map(([value, label]) => `<option value="${escapeHTML(value)}">${escapeHTML(label)}</option>`).join('');
+  if (select.dataset.options !== html) { select.innerHTML = html; select.dataset.options = html; }
+  select.value = choices.some(([value]) => value === selected) ? selected : choices[0]?.[0] || '';
+}
+function showNotice(message = '', error = false) {
+  $('managerNotice').textContent = message;
+  $('managerNotice').classList.toggle('error', error);
+  $('managerNotice').hidden = !message;
+}
+function toast(message, error = false) {
+  const item = node('div', message, 'toast' + (error ? ' error' : ''));
+  $('toastWrap').append(item);
+  while ($('toastWrap').children.length > 3) $('toastWrap').firstElementChild.remove();
+  setTimeout(() => { item.classList.add('leaving'); setTimeout(() => item.remove(), 160); }, error ? 8000 : 2000);
+}
+async function api(path, body) {
+  if (!token) throw Error('请运行 tinyrill manager ui，或从托盘打开管理页面。');
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), body === undefined ? 12000 : 120000);
+  try {
+    const response = await fetch('/api/' + path, {
+      method: body === undefined ? 'GET' : 'POST', cache: 'no-store', signal: controller.signal,
+      headers: {Authorization: 'Bearer ' + token, ...(body === undefined ? {} : {'Content-Type': 'application/json'})},
+      body: body === undefined ? undefined : JSON.stringify(body)
+    });
+    const text = await response.text();
+    let data;
+    try { data = JSON.parse(text); } catch { data = null; }
+    if (!response.ok) {
+      if (response.status === 401) throw Error('访问令牌已失效，请从托盘或 tinyrill manager ui 重新打开页面。');
+      throw Error(data?.error || '请求失败（HTTP ' + response.status + '）');
+    }
+    if (text && data === null && text.trim() !== 'null') throw Error('管理器返回了无法识别的响应，请刷新页面。');
+    return data;
+  } catch (error) {
+    if (error.name === 'AbortError') throw Error('请求超时，请刷新状态确认操作结果。');
+    if (error instanceof TypeError) throw Error('无法连接后台管理器，请检查是否仍在运行。');
+    throw error;
+  } finally { clearTimeout(timer); }
+}
+function stateClass(state) {
+  if (state === 'ready' || state === 'listening') return 'dot-ready';
+  if (state === 'failed' || state === 'listener_error') return 'dot-failed';
+  if (['starting', 'idle', 'connecting', 'authenticating', 'waiting_auth', 'reconnecting', 'stopping'].includes(state)) return 'dot-connecting';
+  return 'dot-stopped';
+}
+function statusHTML(state) {
+  return `<span class="status-cell${state === 'stopped' ? ' muted' : ''}"><span class="status-dot ${stateClass(state)}"></span>${escapeHTML(states[state] || state || '未知状态')}</span>`;
+}
+function syncControls() {
+  document.querySelectorAll('[data-online]').forEach(control => {
+    const resource = control.dataset.resource;
+    control.disabled = managerState !== 'running' || busyResources.has('all') || busyResources.has(resource) || (resource === 'all' && busyResources.size > 0);
+  });
+}
 function renderConnections() {
-  const root = $('connection-list'); root.replaceChildren();
-  if (!snapshot.connections.length) root.append(node('p', '还没有登记连接。添加现有客户 YAML，即可由后台管理器启动和认证。'));
-  for (const c of snapshot.connections) {
-    const card = node('article', undefined, 'card'), title = node('div', undefined, 'card-title');
-    title.append(node('h3', c.config.id), node('span', states[c.status.state] || c.status.state, 'badge '+c.status.state));
-    card.append(title, node('p', c.protocol || '尚未加载协议', 'detail'), node('p', c.config.config, 'detail'));
-    const memberships = snapshot.groups.filter(g => (g.config.members || []).includes(c.config.id)).map(g => g.config.id);
-    card.append(node('p', '所属组：'+(memberships.join('、') || '尚未加入连接组'), 'detail'));
-    if (c.error) card.append(node('p', c.error, 'error'));
-    if (c.manually_stopped && c.config.auto_connect) card.append(node('p', '已手动停止，自动连接暂停。启动此连接可恢复。', 'detail'));
-    const auto = node('label', undefined, 'check'), check = document.createElement('input'); check.type = 'checkbox'; check.checked = c.config.auto_connect;
-    check.onchange = () => connectionAction(c.config.id, 'auto-connect', {auto_connect: check.checked}).catch(e => notice(e.message, true)); auto.append(check, document.createTextNode('管理器启动时自动连接')); card.append(auto);
-    const actions = node('div', undefined, 'actions');
-    actions.append(button('启动', () => connectionAction(c.config.id, 'start')), button('停止', () => connectionAction(c.config.id, 'stop')), button('重新连接', () => connectionAction(c.config.id, 'restart')));
-    if (c.pending_auth) actions.append(button('完成认证', () => openAuth(c.config.id), 'primary'));
-    actions.append(button('日志', () => { switchTab('logs'); $('log-connection').value = c.config.id; return loadLogs(); }), button('移除登记', async () => { if (confirm('停止此连接并移除登记及相关组规则？客户文件和保存的凭据会保留。')) await connectionAction(c.config.id, 'remove'); }));
-    card.append(actions); root.append(card);
-  }
+  $('connectionsList').innerHTML = snapshot.connections.map(connection => {
+    const config = connection.config, id = config.id, state = connection.status.state;
+    const resource = 'connection:' + id;
+    const groups = snapshot.groups.filter(group => (group.config.members || []).includes(id));
+    const running = !['stopped', 'failed'].includes(state);
+    const protocol = connection.protocol || '未加载';
+    return `<article class="conn-row" aria-label="${escapeHTML(id)}">
+      <div class="conn-primary">
+        <div class="conn-name-line"><span class="conn-name mono">${escapeHTML(id)}</span><span class="proto-tag">${escapeHTML(protocol)}</span></div>
+        <button type="button" class="path-copy mono" data-action="copy" data-copy="${escapeHTML(config.config)}" title="点击复制路径"><span>${escapeHTML(config.config)}</span>${icons.copy}</button>
+        ${connection.error ? `<p class="connection-error">${escapeHTML(connection.error)}</p>` : ''}
+        ${connection.manually_stopped && config.auto_connect ? '<p class="connection-note">已手动停止，自动连接暂停；启动此连接可恢复。</p>' : ''}
+      </div>
+      <div class="conn-groups">${groups.length ? groups.map(group => button('show-groups', group.config.id, {id:group.config.id, className:'group-link mono', online:false})).join('') : '<span class="muted">尚未加入组</span>'}</div>
+      <div><label class="switch" title="管理端启动时自动连接"><input type="checkbox" data-action="auto-connect" data-id="${escapeHTML(id)}" data-resource="${escapeHTML(resource)}" data-online aria-label="${escapeHTML(id)} 自动连接" ${config.auto_connect ? 'checked' : ''}><span class="switch-track"><span class="switch-thumb"></span></span></label></div>
+      <div${connection.pending_auth ? ' class="auth-inline"' : ''}>${statusHTML(state)}${connection.pending_auth ? button('auth', '认证', {id, className:'btn btn-outline btn-sm', resource}) : ''}</div>
+      <div class="row-actions">
+        ${button(running ? 'connection-stop' : 'connection-start', running ? '停止' : '启动', {id, className:'btn btn-outline btn-sm', resource})}
+        ${button('connection-restart', '重连', {id, resource})}
+        ${button('connection-logs', '日志', {id, online:false})}
+        ${button('connection-remove', '移除登记', {id, icon:icons.trash, className:'btn-icon btn-danger-ghost row-trash', resource})}
+      </div>
+    </article>`;
+  }).join('') || '<div class="empty-state">暂无已登记的客户连接</div>';
+  const proxies = snapshot.groups.filter(group => group.state === 'listening' && (group.config.listen.socks5 || group.config.listen.http)).map(group => {
+    const address = group.config.listen.socks5 || group.config.listen.http;
+    return `<button type="button" class="proxy-inline-btn mono" data-action="copy" data-copy="${escapeHTML(address)}" title="复制代理地址">${escapeHTML(group.config.id)} (${escapeHTML(address)})</button>`;
+  });
+  $('activeProxiesStrip').innerHTML = proxies.length ? '<span>活跃代理入口：</span>' + proxies.join('<span class="proxy-separator">·</span>') : '<span>当前无活跃代理入口</span>';
+}
+function ruleDescription(rule) {
+  const address = rule.domain || (rule.domain_suffix ? '*.' + rule.domain_suffix : '') || rule.cidr || '';
+  const ports = rule.portsText ?? (rule.ports || []).join(', ');
+  return [address, ports ? '端口 ' + ports : ''].filter(Boolean).join(' · ') || '全部请求';
 }
 function renderGroups() {
-  const root = $('group-list'); root.replaceChildren();
-  for (const g of snapshot.groups) {
-    const card = node('article', undefined, 'card'), title = node('div', undefined, 'card-title');
-    title.append(node('h3', g.config.id), node('span', states[g.state] || g.state, 'badge '+g.state)); card.append(title);
-    card.append(node('p', 'SOCKS5：'+(g.config.listen.socks5 || '关闭')), node('p', 'HTTP：'+(g.config.listen.http || '关闭')), node('p', '成员：'+((g.config.members || []).join('、') || '暂无成员'), 'detail'), node('p', '规则 '+(g.config.rules || []).length+' 条 · 默认 '+g.config.default, 'detail'));
-    if (g.error) card.append(node('p', g.error, 'error'));
-    const actions = node('div', undefined, 'actions'); actions.append(button('编辑', () => editGroup(g.config)), button('启动入口', () => groupAction(g.config.id, 'start')), button('停止入口', () => groupAction(g.config.id, 'stop')));
-    if (g.config.id !== 'default') actions.append(button('移除组', async () => { if (confirm('移除此组及其入口？成员连接会继续运行。')) await groupAction(g.config.id, 'remove'); }));
-    card.append(actions); root.append(card);
-  }
+  $('groupsGrid').innerHTML = snapshot.groups.map(group => {
+    const config = group.config, id = config.id, resource = 'group:' + id;
+    const rules = config.rules || [];
+    return `<article class="group-card" aria-label="${escapeHTML(id)}">
+      <div class="group-card-head"><div class="group-title-wrap"><h2 class="group-name mono">${escapeHTML(id)}</h2><span class="group-status"><span class="status-dot ${stateClass(group.state)}"></span>${escapeHTML(states[group.state] || group.state)}</span></div>
+        <div class="group-actions">${button('group-edit', '编辑', {id, resource})}${button(group.state === 'stopped' ? 'group-start' : 'group-stop', group.state === 'stopped' ? '启动入口' : '停止入口', {id, className:'btn btn-outline btn-sm', resource})}${id === 'default' ? '' : button('group-remove', '移除连接组', {id, icon:icons.trash, className:'btn-icon btn-danger-ghost', resource})}</div>
+      </div>
+      ${group.error ? `<p class="inline-error">${escapeHTML(group.error)}</p>` : ''}
+      <div class="kv-list">${['socks5', 'http'].map(kind => `<div class="kv-row"><span class="kv-label">${kind === 'socks5' ? 'SOCKS5' : 'HTTP'} 代理</span><div class="kv-value">${config.listen[kind] ? `<button type="button" class="copyable-addr mono" data-action="copy" data-copy="${escapeHTML(config.listen[kind])}" title="点击复制">${escapeHTML(config.listen[kind])} ${icons.copy}</button>` : '<span class="muted">已关闭</span>'}</div></div>`).join('')}
+      <div class="kv-row"><span class="kv-label">成员连接</span><div class="kv-value"><div class="member-pills">${(config.members || []).map(member => {
+        const connection = snapshot.connections.find(item => item.config.id === member);
+        return `<span class="member-pill mono" title="${escapeHTML(member)} · ${escapeHTML(states[connection?.status.state] || '未知状态')}"><span class="status-dot ${stateClass(connection?.status.state)}"></span>${escapeHTML(member)}</span>`;
+      }).join('') || '<span class="muted">暂无成员</span>'}</div></div></div>
+      <div class="kv-row policy-row"><div class="policy-summary"><span class="kv-label">分流策略</span><span class="mono policy-value">${rules.length ? rules.length + ' 条规则' : '无自定义规则'} · 默认 ${escapeHTML(config.default || '未指定')}</span></div>
+        ${rules.length ? `<div class="rules-compact mono">${rules.map(rule => `<div class="rule-item"><span>${escapeHTML(rule.name ? rule.name + ' · ' : '')}${escapeHTML(ruleDescription(rule))}</span><span class="text-primary">→ ${escapeHTML(rule.target)}</span></div>`).join('')}</div>` : ''}
+      </div></div>
+    </article>`;
+  }).join('') || '<div class="empty-state">尚未配置连接组</div>';
 }
-async function refresh() {
-  if (refreshing) return;
-  refreshing = true;
-  try {
-    snapshot = await api('status');
-    const ready = snapshot.connections.filter(c => c.status.state === 'ready').length, pending = snapshot.connections.filter(c => c.pending_auth).length;
-    $('summary').textContent = ready+' / '+snapshot.connections.length+' 个连接就绪'+(pending ? ' · '+pending+' 个等待认证' : '');
+function renderSnapshot() {
+  $('tabGroupCount').textContent = snapshot.groups.length;
+  const ready = snapshot.connections.filter(connection => connection.status.state === 'ready').length;
+  const summary = snapshot.summary_state || (ready ? 'ready' : 'stopped');
+  const label = summary === 'stopped' ? '暂无活动连接' : states[summary] || '未知状态';
+  $('tabConnCount').textContent = `${ready}/${snapshot.connections.length}`;
+  $('daemonText').textContent = ['ready', 'stopped'].includes(summary) ? `${ready}/${snapshot.connections.length} 就绪` : label;
+  $('daemonText').parentElement.title = `${label} · ${ready} / ${snapshot.connections.length} 个连接已就绪`;
+  $('daemonDot').className = 'status-dot ' + stateClass(summary);
+  const signature = JSON.stringify([snapshot.connections, snapshot.groups]);
+  if (signature !== renderedSnapshot) {
+    renderedSnapshot = signature;
     renderConnections(); renderGroups();
-    options($('add-group'), snapshot.groups.map(g => [g.config.id, g.config.id]), $('add-group').value || 'default');
-    options($('log-connection'), [['','全部连接'], ...snapshot.connections.map(c => [c.config.id,c.config.id])], $('log-connection').value);
-    options($('log-group'), [['','全部连接组'], ...snapshot.groups.map(g => [g.config.id,g.config.id])], $('log-group').value);
-    if ($('auth-dialog').open) await updateAuth();
-  } catch (e) { notice(e.message, true); $('summary').textContent = '管理器暂时不可用'; }
-  finally { refreshing = false; }
-}
-function switchTab(tab) { currentTab = tab; document.querySelectorAll('.panel').forEach(p => p.hidden = p.id !== tab); document.querySelectorAll('nav button').forEach(b => b.classList.toggle('selected', b.dataset.tab === tab)); if (tab === 'logs') loadLogs().catch(e => notice(e.message, true)); }
-document.querySelectorAll('nav button').forEach(b => b.onclick = () => switchTab(b.dataset.tab));
-$('refresh').onclick = refresh;
-$('start-all').onclick = () => connectionAction('all','start').catch(e => notice(e.message,true));
-$('stop-all').onclick = () => { if (confirm('停止全部连接？组代理入口会保留。')) connectionAction('all','stop').catch(e => notice(e.message,true)); };
-$('stop-manager').onclick = async () => { if (!confirm('停止后台管理器，并关闭所有连接和组入口？')) return; try { await api('stop',{}); notice('后台管理器正在停止。'); } catch(e) { notice(e.message,true); } };
-$('add-connection').onsubmit = async e => { e.preventDefault(); const f = e.target, b = f.querySelector('button'); b.disabled = true; try { const result = await api('connections',{config:f.elements.config.value.trim(), group:f.elements.group.value, migrate:f.elements.migrate.checked, auto_connect:f.elements.auto_connect.checked}); notice('已登记连接 '+result.id+'。'); f.elements.config.value = ''; await refresh(); } catch(e) { notice(e.message,true); } finally { b.disabled = false; } };
-function targetChoices() { const selected = [...$('group-members').querySelectorAll('input:checked')].map(e => e.value); return [...selected.map(id => [id,id]), ['DIRECT','直连（DIRECT）'], ['REJECT','拒绝（REJECT）']]; }
-function updateTargets() { const choices = targetChoices(), keep = value => choices.some(([id]) => id === value) ? value : 'REJECT'; options($('group-default'),choices,keep($('group-default').value)); for (const row of ruleRows) options(row.target,choices,keep(row.target.value)); }
-function addRule(rule = {}) {
-  const root = node('div', undefined, 'rule');
-  const type = document.createElement('select');
-  const value = document.createElement('input');
-  const ports = document.createElement('input');
-  const target = document.createElement('select');
-  const kind = rule.domain_suffix ? 'domain_suffix' : rule.cidr ? 'cidr' : rule.domain || !rule.ports ? 'domain' : 'ports';
-  options(type, [['domain', '精确域名'], ['domain_suffix', '域名后缀'], ['cidr', 'IPv4 网段'], ['ports', '仅匹配端口']], kind);
-  value.placeholder = '域名或网段';
-  value.value = rule.domain || rule.domain_suffix || rule.cidr || '';
-  ports.placeholder = '端口，如 80,443';
-  ports.value = (rule.ports || []).join(',');
-  options(target, targetChoices(), rule.target || $('group-default').value);
-  type.onchange = () => { value.disabled = type.value === 'ports'; };
-  type.onchange();
-  const row = {root, type, value, ports, target, name: rule.name || ''};
-  ruleRows.push(row);
-  root.append(type, value, ports, target, button('删除', () => {
-    root.remove();
-    ruleRows = ruleRows.filter(r => r !== row);
-  }));
-  $('rule-list').append(root);
-}
-
-function editGroup(group = {id: '', listen: {}, members: [], rules: [], default: 'REJECT', disabled: false}) {
-  const form = $('group-form');
-  form.reset();
-  form.elements.id.value = group.id;
-  form.elements.id.readOnly = !!group.id;
-  form.elements.socks5.value = group.listen.socks5 || '';
-  form.elements.http.value = group.listen.http || '';
-  form.elements.disabled.checked = group.disabled;
-  $('group-title').textContent = group.id ? '编辑连接组 ' + group.id : '新建连接组';
-  $('group-error').textContent = '';
-  $('group-members').replaceChildren();
-  for (const connection of snapshot.connections) {
-    const label = node('label'), input = document.createElement('input');
-    input.type = 'checkbox';
-    input.value = connection.config.id;
-    input.checked = (group.members || []).includes(connection.config.id);
-    input.onchange = updateTargets;
-    label.append(input, document.createTextNode(connection.config.id));
-    $('group-members').append(label);
+    setOptions($('logConnSelect'), [['', '全部连接'], ...snapshot.connections.map(connection => [connection.config.id, connection.config.id])]);
+    setOptions($('logGroupSelect'), [['', '全部连接组'], ...snapshot.groups.map(group => [group.config.id, group.config.id])]);
   }
-  ruleRows = [];
-  $('rule-list').replaceChildren();
-  options($('group-default'), targetChoices(), group.default || 'REJECT');
-  for (const rule of group.rules || []) addRule(rule);
-  $('group-dialog').showModal();
+  syncControls();
 }
-
-$('new-group').onclick = () => editGroup();
-$('add-rule').onclick = () => addRule();
-$('group-form').onsubmit = async event => {
-  event.preventDefault();
-  const form = event.target;
-  try {
-    const rules = ruleRows.map(row => {
-      const rule = {name: row.name, domain: '', domain_suffix: '', cidr: '', ports: [], target: row.target.value};
-      if (row.type.value !== 'ports') rule[row.type.value] = row.value.value.trim();
-      if (row.ports.value.trim()) {
-        rule.ports = row.ports.value.split(',').map(port => Number(port.trim()));
-        if (rule.ports.some(port => !Number.isInteger(port) || port < 1 || port > 65535)) {
-          throw Error('端口必须为 1–65535 的整数，以逗号分隔。');
-        }
+async function refresh(force = false) {
+  if (statusRequest) { await statusRequest; if (!force) return; }
+  const request = (async () => {
+    $('refreshSvg').classList.add('spin');
+    try {
+      const data = await api('status');
+      if (!data || !Array.isArray(data.connections) || !Array.isArray(data.groups)) throw Error('管理器状态格式不正确。');
+      if (stopRequested) return; // Keep the last snapshot while waiting for the manager to exit.
+      snapshot = data;
+      managerState = 'running';
+      showNotice();
+      renderSnapshot();
+      if (modal?.type === 'auth') await updateAuth(modal);
+    } catch (error) {
+      managerState = 'offline';
+      $('daemonText').textContent = stopRequested ? '停止请求已接受' : '后台不可用';
+      $('daemonText').parentElement.title = $('daemonText').textContent;
+      $('daemonDot').className = 'status-dot dot-stopped';
+      if (!stopRequested) showNotice(error.message + (renderedSnapshot ? ' 下方保留最后一次读取的状态。' : ''), true);
+      if (!renderedSnapshot) {
+        $('connectionsList').innerHTML = '<div class="empty-state">连接列表暂时无法加载</div>';
+        $('activeProxiesStrip').textContent = '代理入口状态未知';
       }
-      return rule;
-    });
-    await api('groups', {
-      id: form.elements.id.value,
-      listen: {socks5: form.elements.socks5.value.trim(), http: form.elements.http.value.trim()},
-      members: [...$('group-members').querySelectorAll('input:checked')].map(input => input.value),
-      rules,
-      default: form.elements.default.value,
-      disabled: form.elements.disabled.checked
-    });
-    $('group-dialog').close();
-    notice('连接组已保存，请查看入口状态。');
-    await refresh();
-  } catch (error) {
-    $('group-error').textContent = error.message;
-  }
-};
-
-document.querySelectorAll('[data-close]').forEach(button => {
-  button.onclick = () => $(button.dataset.close).close();
-});
-
-async function openAuth(id) {
-  authConnection = id;
-  activeChallenge = null;
-  $('auth-error').textContent = '';
-  await updateAuth();
-  if (!activeChallenge) {
-    notice('此连接目前没有等待处理的认证请求，请查看连接状态。');
-    return;
-  }
-  if (!$('auth-dialog').open) $('auth-dialog').showModal();
+      syncControls();
+    } finally { $('refreshSvg').classList.remove('spin'); }
+  })();
+  statusRequest = request;
+  try { await request; } finally { if (statusRequest === request) statusRequest = null; }
 }
-
-function renderPoints() {
-  const root = $('captcha-points'), image = $('captcha-image');
-  root.replaceChildren();
-  points.forEach((point, index) => {
-    const dot = node('span', String(index + 1), 'point');
-    dot.style.left = (point.x / image.naturalWidth * 100) + '%';
-    dot.style.top = (point.y / image.naturalHeight * 100) + '%';
-    root.append(dot);
+async function command(resource, path, body) {
+  if (busyResources.has(resource)) return;
+  busyResources.add(resource); syncControls();
+  try { return await api(path, body); }
+  finally { await refresh(true); busyResources.delete(resource); syncControls(); }
+}
+function connectionAction(id, action, extra = {}) {
+  return command(id === 'all' ? 'all' : 'connection:' + id, 'connection-action', {id, action, ...extra});
+}
+function groupAction(id, action) { return command('group:' + id, 'group-action', {id, action}); }
+function switchView(view) {
+  if (!['connections', 'groups', 'logs'].includes(view)) return;
+  currentView = view;
+  document.querySelectorAll('.view-section').forEach(section => section.classList.toggle('active', section.id === 'view-' + view));
+  document.querySelectorAll('.nav-tab').forEach(tab => {
+    tab.classList.toggle('active', tab.dataset.view === view);
+    if (tab.dataset.view === view) tab.setAttribute('aria-current', 'page');
+    else tab.removeAttribute('aria-current');
   });
-  $('point-count').textContent = '已选择 ' + points.length + ' 个点，请按图片要求的顺序点击。';
+  if (view === 'logs') loadLogs();
+}
+function setTheme(theme) {
+  document.documentElement.dataset.theme = theme;
+  $('themeBtn').innerHTML = theme === 'dark' ? icons.sun : icons.moon;
+  $('themeBtn').setAttribute('aria-label', theme === 'dark' ? '切换到浅色主题' : '切换到深色主题');
+  try { localStorage.setItem('tinyrill-theme', theme); } catch { /* Theme remains usable without storage. */ }
+}
+async function copyText(text) {
+  try {
+    if (!navigator.clipboard?.writeText) throw Error('clipboard unavailable');
+    await navigator.clipboard.writeText(text);
+  } catch {
+    const textarea = node('textarea', undefined, 'clipboard-buffer');
+    const focused = document.activeElement;
+    textarea.value = text;
+    (modal ? $('modalDialog') : document.body).append(textarea);
+    textarea.select();
+    let copied = false;
+    try { copied = document.execCommand('copy'); } finally { textarea.remove(); focused?.focus(); }
+    if (!copied) throw Error('浏览器未允许复制，请手动选择内容复制。');
+  }
+  toast('已复制');
 }
 
-async function updateAuth() {
-  const challenge = await api('auth?id=' + encodeURIComponent(authConnection));
-  if (!challenge) {
-    activeChallenge = null;
-    if ($('auth-dialog').open) {
-      $('auth-dialog').close();
-      notice('当前认证请求已结束，请查看连接状态。');
+function field(label, control, help = '') {
+  return `<label class="form-field"><span class="form-label">${escapeHTML(label)}</span>${control}${help ? `<span class="field-help">${escapeHTML(help)}</span>` : ''}</label>`;
+}
+function input(name, value = '', extra = '') {
+  return `<input class="field-input mono" name="${name}" value="${escapeHTML(value)}" ${extra}>`;
+}
+function check(name, label, checked = false) {
+  return `<label class="check-row"><input type="checkbox" name="${name}" ${checked ? 'checked' : ''}><span>${escapeHTML(label)}</span></label>`;
+}
+function modalError(context, message = '') {
+  if (modal !== context) return;
+  $('modalError').textContent = message;
+  $('modalError').hidden = !message;
+}
+function syncModal(context) {
+  if (modal !== context) return;
+  $('modalFields').disabled = !!context.busy;
+  context.form.setAttribute('aria-busy', String(!!context.busy));
+  context.form.querySelectorAll('[data-close-modal]').forEach(control => { control.disabled = !!context.busy; });
+  $('modalSubmit').disabled = !!context.busy || (context.type === 'auth' && !context.challenge);
+}
+function openModal({type, title, body, submitLabel = '保存', submit, ...extra}) {
+  const context = {type, submit, busy:false, ...extra};
+  modal = context;
+  $('modalDialog').className = 'modal-dialog';
+  $('modalDialog').innerHTML = `<form class="modal-form">
+    <div class="modal-head"><h3 class="modal-title" id="modalTitle">${escapeHTML(title)}</h3><button type="button" class="btn-icon" data-close-modal aria-label="关闭">✕</button></div>
+    <fieldset class="modal-body" id="modalFields">${body}<p class="inline-error" id="modalError" role="alert" hidden></p></fieldset>
+    <div class="modal-foot"><button type="button" class="btn btn-outline" data-close-modal>取消</button><button type="submit" class="btn btn-primary" id="modalSubmit">${escapeHTML(submitLabel)}</button></div>
+  </form>`;
+  context.form = $('modalDialog').querySelector('form');
+  context.form.querySelectorAll('[data-close-modal]').forEach(control => control.addEventListener('click', () => $('modalBackdrop').close()));
+  context.form.addEventListener('submit', event => { event.preventDefault(); submitModal(context); });
+  syncModal(context);
+  if (!$('modalBackdrop').open) $('modalBackdrop').showModal();
+  return context;
+}
+async function submitModal(context, refreshCaptcha = false) {
+  if (modal !== context || context.busy) return;
+  modalError(context);
+  context.busy = true; syncModal(context);
+  try {
+    const close = await context.submit(context, refreshCaptcha);
+    if (modal === context && close !== false) $('modalBackdrop').close();
+  } catch (error) { modalError(context, error.message); }
+  finally { context.busy = false; syncModal(context); }
+}
+$('modalBackdrop').addEventListener('cancel', event => { if (modal?.busy) event.preventDefault(); });
+$('modalBackdrop').addEventListener('click', event => {
+  if (event.target === $('modalBackdrop') && !modal?.busy) $('modalBackdrop').close();
+});
+$('modalBackdrop').addEventListener('close', () => {
+  if ($('modalBackdrop').open) return;
+  // Remove passwords and captcha images immediately when leaving authentication.
+  modal = null;
+  $('modalDialog').replaceChildren();
+});
+function confirmAction(title, message, submitLabel, action) {
+  const content = typeof message === 'string' ? escapeHTML(message) : `${escapeHTML(message.before)}<strong class="mono text-primary">${escapeHTML(message.name)}</strong>${escapeHTML(message.after)}`;
+  openModal({type:'confirm', title, body:`<p class="text-secondary">${content}</p>`, submitLabel, submit:action});
+  $('modalSubmit').className = 'btn btn-danger-solid';
+}
+function registerConnection() {
+  const context = openModal({
+    type:'register', title:'登记客户连接', submitLabel:'登记连接',
+    body: field('客户 YAML 文件的完整路径', input('config', '', 'required autofocus placeholder="例如 D:\\tinyrill\\customer-a.yaml"')) +
+      field('加入连接组', '<select class="field-select mono" name="group" id="registerGroup"></select>') +
+      check('migrate', '迁移并接管，保留原代理端口') +
+      check('auto_connect', '管理端启动时自动连接', true),
+    submit: async current => {
+      const fields = current.form.elements;
+      const result = await command('register', 'connections', {config:fields.config.value.trim(), group:fields.group.value, migrate:fields.migrate.checked, auto_connect:fields.auto_connect.checked});
+      toast('已登记连接 ' + result.id);
     }
-    return;
+  });
+  setOptions($('registerGroup'), snapshot.groups.map(group => [group.config.id, group.config.id + ' (' + (group.config.listen.socks5 || group.config.listen.http || '已关闭') + ')']), 'default');
+  context.form.elements.migrate.addEventListener('change', event => {
+    $('registerGroup').disabled = event.target.checked;
+  });
+}
+function selectedMembers(context) {
+  return [...context.form.querySelectorAll('[name="member"]:checked')].map(control => control.value);
+}
+function targetChoices(context) {
+  return [...selectedMembers(context).map(id => [id, id]), ['DIRECT', '直连（DIRECT）'], ['REJECT', '拒绝（REJECT）']];
+}
+function updateTargets(context) {
+  const choices = targetChoices(context);
+  let changed = false;
+  const defaultSelect = context.form.elements.default;
+  if (!choices.some(([value]) => value === defaultSelect.value)) {
+    changed = true; setOptions(defaultSelect, choices, 'REJECT');
+  } else setOptions(defaultSelect, choices);
+  for (const rule of context.rules) {
+    if (!choices.some(([value]) => value === rule.target)) { rule.target = 'REJECT'; changed = true; }
   }
-  if (activeChallenge && activeChallenge.meta.id === challenge.meta.id) return;
-  activeChallenge = challenge;
-  points = [];
-  $('auth-title').textContent = '认证 · ' + challenge.meta.customer;
-  $('auth-meta').textContent = '会话 ' + challenge.meta.generation + ' · 有效至 ' + new Date(challenge.meta.expires).toLocaleTimeString();
-  $('auth-message').textContent = challenge.message;
-  $('auth-error').textContent = '';
-  $('auth-value').value = '';
-  $('auth-value').type = challenge.kind === 'secret' ? 'password' : 'text';
-  $('auth-value-label').hidden = challenge.kind === 'click-captcha';
-  $('captcha-wrap').hidden = !challenge.image;
-  for (const id of ['point-count', 'undo-point', 'refresh-captcha']) {
-    $(id).hidden = challenge.kind !== 'click-captcha';
-  }
-  $('skip-label').hidden = !challenge.can_skip_secondary_auth;
-  $('skip-auth').checked = false;
-  $('auth-link').hidden = true;
-  $('auth-link').removeAttribute('href');
-  if (challenge.image) {
-    const mime = challenge.image.startsWith('/9j/') ? 'image/jpeg' : challenge.image.startsWith('R0lG') ? 'image/gif' : 'image/png';
-    $('captcha-image').src = 'data:' + mime + ';base64,' + challenge.image;
-  } else {
-    $('captcha-image').removeAttribute('src');
-  }
+  setOptions($('newRuleTarget'), choices);
+  renderRuleList(context);
+  if (changed) $('targetNote').hidden = false;
+}
+function ruleKind(rule) {
+  return rule.domain_suffix ? 'domain_suffix' : rule.cidr ? 'cidr' : rule.domain || !rule.ports?.length ? 'domain' : 'ports';
+}
+function parsePorts(value) {
+  if (!value.trim()) return [];
+  const parts = value.split(',').map(part => part.trim());
+  if (parts.some(part => !/^\d+$/.test(part) || Number(part) < 1 || Number(part) > 65535)) throw Error('端口必须为 1–65535 的整数，以逗号分隔。');
+  return [...new Set(parts.map(Number))];
+}
+function renderRuleList(context) {
+  const list = $('ruleList'); list.replaceChildren();
+  if (!context.rules.length) { list.append(node('div', '暂无自定义规则，所有流量将走默认出口。', 'rule-empty')); return; }
+  context.rules.forEach((rule, index) => {
+    const root = node('div');
+    root.innerHTML = `<div class="rule-summary mono"><button type="button" class="rule-summary-text" data-rule-action="edit" title="编辑规则的匹配条件、端口和顺序">${escapeHTML(rule.name ? rule.name + ' · ' : '')}${escapeHTML(ruleDescription(rule))} → ${escapeHTML(rule.target)}</button><button type="button" class="btn-danger-ghost rule-remove" data-rule-action="remove">移除</button></div>`;
+    if (context.editingRule === index) {
+      const editor = node('div', undefined, 'rule-edit-fields');
+      editor.innerHTML = `${field('规则名称（可选）', '<input class="field-input mono" data-field="name">')}
+        <div class="form-grid">${field('匹配方式', '<select class="field-select" data-field="type"></select>')}${field('地址条件', '<input class="field-input mono" data-field="value">')}</div>
+        <div class="form-grid">${field('端口', '<input class="field-input mono" data-field="ports" placeholder="80,443；留空不限">')}${field('转发目标', '<select class="field-select mono" data-field="target"></select>')}</div>
+        <div class="rule-edit-actions"><button type="button" class="btn btn-ghost btn-sm" data-rule-action="up" ${index === 0 ? 'disabled' : ''}>上移</button><button type="button" class="btn btn-ghost btn-sm" data-rule-action="down" ${index === context.rules.length - 1 ? 'disabled' : ''}>下移</button><button type="button" class="btn btn-outline btn-sm" data-rule-action="edit">收起</button></div>`;
+      const controls = {};
+      for (const key of ['name','type','value','ports','target']) controls[key] = editor.querySelector(`[data-field="${key}"]`);
+      controls.name.value = rule.name || '';
+      controls.value.value = rule.domain || rule.domain_suffix || rule.cidr || '';
+      controls.ports.value = rule.portsText ?? (rule.ports || []).join(',');
+      setOptions(controls.type, [['domain','精确域名'],['domain_suffix','域名后缀'],['cidr','IPv4 网段'],['ports','仅匹配端口']], rule.editKind || ruleKind(rule));
+      setOptions(controls.target, targetChoices(context), rule.target);
+      const sync = () => {
+        rule.name = controls.name.value;
+        rule.domain = ''; rule.domain_suffix = ''; rule.cidr = '';
+        const kind = controls.type.value;
+        if (kind !== 'ports') rule[kind] = controls.value.value;
+        rule.editKind = kind;
+        rule.portsText = controls.ports.value;
+        rule.target = controls.target.value;
+        controls.value.disabled = kind === 'ports';
+        controls.value.required = kind !== 'ports';
+        controls.ports.required = kind === 'ports';
+      };
+      editor.addEventListener('input', sync); editor.addEventListener('change', sync);
+      sync(); root.append(editor);
+    }
+    root.addEventListener('click', event => {
+      const action = event.target.closest('[data-rule-action]')?.dataset.ruleAction;
+      if (!action) return;
+      if (action === 'edit') context.editingRule = context.editingRule === index ? -1 : index;
+      else if (action === 'remove') { context.rules.splice(index, 1); context.editingRule = -1; }
+      else {
+        const next = index + (action === 'up' ? -1 : 1);
+        if (next < 0 || next >= context.rules.length) return;
+        [context.rules[index], context.rules[next]] = [context.rules[next], rule]; context.editingRule = next;
+      }
+      renderRuleList(context);
+    });
+    list.append(root);
+  });
+}
+function addQuickRule(context) {
+  const match = $('newRuleMatch').value.trim();
+  if (!match) { $('newRuleMatch').focus(); return; }
+  let number = context.rules.length + 1;
+  while (context.rules.some(rule => rule.name === 'rule-' + number)) number++;
+  const rule = {name:'rule-' + number, domain:'', domain_suffix:'', cidr:'', ports:[], target:$('newRuleTarget').value};
+  if (match.includes('/')) rule.cidr = match;
+  else if (match.startsWith('*.')) rule.domain_suffix = match.slice(2);
+  else if (/^\d+(\s*,\s*\d+)*$/.test(match)) rule.ports = parsePorts(match);
+  else rule.domain = match;
+  context.rules.push(rule); $('newRuleMatch').value = ''; renderRuleList(context);
+}
+function suggestedGroupAddress() {
+  const used = new Set(snapshot.groups.flatMap(group => Object.values(group.config.listen)));
+  let port = 39902 + snapshot.groups.length;
+  while (port < 65535 && used.has('127.0.0.1:' + port)) port++;
+  return '127.0.0.1:' + port;
+}
+function editGroup(id) {
+  const group = id ? snapshot.groups.find(item => item.config.id === id)?.config : {id:'', listen:{socks5:suggestedGroupAddress(), http:''}, members:[], rules:[], default:'REJECT', disabled:false};
+  if (!group) throw Error('此连接组已被移除，请刷新状态。');
+  const context = openModal({
+    type:'group', title: id ? '编辑连接组 · ' + id : '新建连接组', rules:structuredClone(group.rules || []), editingRule:-1,
+    body: field('连接组名称', input('id', group.id, 'required placeholder="例如 prod-group" ' + (id ? 'readonly' : 'autofocus'))) +
+      `<div class="form-grid">${field('SOCKS5 监听地址', input('socks5', group.listen.socks5))}${field('HTTP 监听地址（留空关闭）', input('http', group.listen.http, 'placeholder="已关闭"'))}</div>` +
+      `<div class="form-field"><span class="form-label">成员连接</span><div class="member-options">${snapshot.connections.map(connection => `<label class="check-row mono"><input type="checkbox" name="member" value="${escapeHTML(connection.config.id)}" ${(group.members || []).includes(connection.config.id) ? 'checked' : ''}><span>${escapeHTML(connection.config.id)}</span></label>`).join('') || '<span class="field-help">请先登记客户连接。</span>'}</div></div>` +
+      field('默认出口连接', '<select class="field-select mono" name="default"></select>') +
+      '<p class="field-help" id="targetNote" role="status" hidden>已将指向被取消成员的目标改为拒绝（REJECT），请检查后保存。</p>' +
+      '<div class="form-field"><span class="form-label">分流规则（按顺序匹配）</span><div class="rules-list" id="ruleList"></div><div class="rule-add"><input class="field-input mono" id="newRuleMatch" placeholder="CIDR 如 10.200.0.0/16" title="可填写 IPv4 网段、域名、*.域名后缀或逗号分隔的端口"><select class="field-select mono" id="newRuleTarget" aria-label="新规则的目标连接"></select><button type="button" class="btn btn-outline" id="addRule">添加</button></div></div>',
+    submit: async current => {
+      const fields = current.form.elements;
+      const rules = current.rules.map((rule, index) => {
+        const kind = rule.editKind || ruleKind(rule);
+        const result = {name:(rule.name || '').trim(), domain:'', domain_suffix:'', cidr:'', ports:parsePorts(rule.portsText ?? (rule.ports || []).join(',')), target:rule.target};
+        if (kind !== 'ports') result[kind] = (rule[kind] || '').trim();
+        if (kind !== 'ports' && !result[kind]) throw Error('规则 ' + (index + 1) + ' 需要填写地址条件。');
+        if (kind === 'ports' && !result.ports.length) throw Error('规则 ' + (index + 1) + ' 需要至少一个端口。');
+        return result;
+      });
+      await command('group:' + fields.id.value, 'groups', {id:fields.id.value.trim(), listen:{socks5:fields.socks5.value.trim(), http:fields.http.value.trim()}, members:selectedMembers(current), rules, default:fields.default.value, disabled:group.disabled});
+      toast('连接组已保存，请查看入口状态。');
+    }
+  });
+  setOptions(context.form.elements.default, targetChoices(context), group.default || 'REJECT');
+  setOptions($('newRuleTarget'), targetChoices(context));
+  renderRuleList(context);
+  context.form.querySelectorAll('[name="member"]').forEach(control => control.addEventListener('change', () => updateTargets(context)));
+  $('addRule').addEventListener('click', () => { try { addQuickRule(context); modalError(context); } catch (error) { modalError(context, error.message); } });
+}
+
+function challengeKey(challenge) {
+  return JSON.stringify([challenge.meta.customer, challenge.meta.generation, challenge.meta.id]);
+}
+function timeText(value) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return String(value || '');
+  const pad = number => String(number).padStart(2, '0');
+  return `${date.getFullYear()}/${pad(date.getMonth() + 1)}/${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+function showAuthWaiting(context, message) {
+  if (modal !== context) return;
+  context.challenge = null; context.points = [];
+  $('authContent').replaceChildren(node('p', message, 'field-help'));
+  syncModal(context);
+}
+function openAuth(id) {
+  const context = openModal({
+    type:'auth', id, challenge:null, points:[], authLoading:false, consumedKey:'',
+    title:'完成认证 · ' + id, submitLabel:'提交认证',
+    body:'<div id="authContent"><p class="field-help">正在读取认证请求…</p></div>',
+    submit:submitAuth
+  });
+  updateAuth(context);
+}
+function renderPoints(context) {
+  if (modal !== context || !context.challenge || context.challenge.kind !== 'click-captcha') return;
+  const image = $('captchaImage'), overlay = $('captchaPoints');
+  if (!image || !overlay) return;
+  overlay.replaceChildren();
+  if (!image.naturalWidth || !image.naturalHeight) return;
+  context.points.forEach((point, index) => {
+    const x = point.x / image.naturalWidth * 100 + '%', y = point.y / image.naturalHeight * 100 + '%';
+    const circle = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+    circle.setAttribute('cx', x); circle.setAttribute('cy', y); circle.setAttribute('r', '11'); circle.setAttribute('class', 'captcha-point');
+    const number = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+    number.setAttribute('x', x); number.setAttribute('y', y); number.setAttribute('class', 'captcha-number'); number.textContent = String(index + 1);
+    overlay.append(circle, number);
+  });
+  $('pointCount').textContent = '已选择 ' + context.points.length + ' 个点，请按图片要求的顺序点击。';
+}
+function renderChallenge(context, challenge) {
+  context.challenge = challenge; context.points = [];
+  const click = challenge.kind === 'click-captcha';
+  const secret = challenge.kind === 'secret';
+  const label = secret ? '密码' : ['sms', 'totp', 'text-captcha'].includes(challenge.kind) ? '验证码' : '认证响应';
+  $('authContent').innerHTML = `<p class="field-help">会话 ${escapeHTML(challenge.meta.generation)} · 有效至 ${escapeHTML(timeText(challenge.meta.expires))}</p>
+    <p class="auth-message">${escapeHTML(challenge.message)}</p>
+    ${challenge.image ? `<div class="auth-image-wrap${click ? ' clickable' : ''}"><img id="captchaImage" alt="${click ? '请按照认证提示点选图片' : '图片验证码'}"><svg class="captcha-points" id="captchaPoints" aria-hidden="true"></svg></div>` : ''}
+    ${click ? '<p class="field-help" id="pointCount">请按图片要求的顺序点击。</p><div class="auth-actions"><button type="button" class="btn btn-outline btn-sm" id="undoPoint">撤销最后一点</button><button type="button" class="btn btn-outline btn-sm" id="refreshCaptcha">换一张图片</button></div>' : field(label, `<input class="field-input" id="authValue" type="${secret ? 'password' : 'text'}" maxlength="4096" autocomplete="off" autocapitalize="off" spellcheck="false" ${secret ? '' : 'required'}>`, secret ? '按认证提示填写；证书密码为空时可直接提交。' : '')}
+    <a class="auth-link" id="authLink" target="_blank" rel="noopener noreferrer" hidden>打开外部认证页面</a>
+    ${challenge.can_skip_secondary_auth ? check('skip_secondary_auth', '跳过之后的二次认证') : ''}`;
   if (challenge.url) {
     try {
       const link = new URL(challenge.url);
       if (link.protocol === 'https:' && !link.username && !link.password) {
-        $('auth-link').href = link.href;
-        $('auth-link').hidden = false;
+        $('authLink').href = link.href; $('authLink').hidden = false;
       }
-    } catch { /* Invalid links remain hidden. */ }
+    } catch { /* Invalid or non-HTTPS authentication links are not activated. */ }
   }
-  renderPoints();
-}
-
-$('captcha-image').onclick = event => {
-  if (!activeChallenge || activeChallenge.kind !== 'click-captcha' || points.length >= 16) return;
-  const image = event.target, rect = image.getBoundingClientRect();
-  if (!image.naturalWidth || !image.naturalHeight || !rect.width || !rect.height) return;
-  points.push({
-    x: Math.min(image.naturalWidth - 1, Math.max(0, Math.floor((event.clientX - rect.left) * image.naturalWidth / rect.width))),
-    y: Math.min(image.naturalHeight - 1, Math.max(0, Math.floor((event.clientY - rect.top) * image.naturalHeight / rect.height)))
-  });
-  renderPoints();
-};
-$('undo-point').onclick = () => { points.pop(); renderPoints(); };
-
-async function submitAuth(refreshCaptcha = false) {
-  if (!activeChallenge) return;
-  const submit = $('auth-submit');
-  submit.disabled = true;
-  try {
-    const image = $('captcha-image');
-    await api('auth', {
-      response: {
-        meta: activeChallenge.meta,
-        value: $('auth-value').value,
-        click: {points, width: image.naturalWidth || 0, height: image.naturalHeight || 0},
-        skip_secondary_auth: $('skip-auth').checked
-      },
-      refresh: refreshCaptcha
+  if (challenge.image) {
+    const image = $('captchaImage');
+    image.addEventListener('load', () => renderPoints(context));
+    image.addEventListener('error', () => modalError(context, '验证码图片无法显示，请刷新验证码或重新连接。'));
+    const mime = challenge.image.startsWith('/9j/') ? 'image/jpeg' : challenge.image.startsWith('R0lG') ? 'image/gif' : 'image/png';
+    image.src = 'data:' + mime + ';base64,' + challenge.image;
+    if (click) image.addEventListener('click', event => {
+      if (context.busy || modal !== context || context.points.length >= 16) return;
+      const rect = image.getBoundingClientRect();
+      if (!image.naturalWidth || !image.naturalHeight || !rect.width || !rect.height) return;
+      context.points.push({
+        x:Math.min(image.naturalWidth - 1, Math.max(0, Math.floor((event.clientX - rect.left) * image.naturalWidth / rect.width))),
+        y:Math.min(image.naturalHeight - 1, Math.max(0, Math.floor((event.clientY - rect.top) * image.naturalHeight / rect.height)))
+      });
+      renderPoints(context);
     });
-    $('auth-dialog').close();
-    notice(refreshCaptcha ? '已请求新验证码，请等待新的认证提示。' : '认证内容已提交，请查看连接状态。');
-    await refresh();
-  } catch (error) {
-    $('auth-error').textContent = error.message;
-  } finally {
-    submit.disabled = false;
   }
+  if (click) {
+    $('undoPoint').addEventListener('click', () => { context.points.pop(); renderPoints(context); });
+    $('refreshCaptcha').addEventListener('click', () => submitModal(context, true));
+  }
+  modalError(context); syncModal(context);
+  $('authValue')?.focus();
+}
+async function updateAuth(context) {
+  if (modal !== context || context.busy || context.authLoading) return;
+  context.authLoading = true;
+  try {
+    const challenge = await api('auth?id=' + encodeURIComponent(context.id));
+    if (modal !== context || context.busy) return;
+    if (challenge && challengeKey(challenge) !== context.consumedKey) {
+      if (!context.challenge || challengeKey(context.challenge) !== challengeKey(challenge)) renderChallenge(context, challenge);
+      return;
+    }
+    const connection = snapshot.connections.find(item => item.config.id === context.id);
+    if (connection?.status.state === 'ready') {
+      $('modalBackdrop').close(); toast(context.id + ' 已就绪');
+    } else {
+      const state = connection?.status.state;
+      const message = connection ? connection.error || '当前状态：' + (states[state] || state) + (['stopped', 'failed'].includes(state) ? '。可关闭窗口，检查连接日志后重新连接。' : '。等待后续认证请求。') : '此连接已被移除。';
+      showAuthWaiting(context, message);
+    }
+  } catch (error) { modalError(context, error.message); }
+  finally { context.authLoading = false; }
+}
+async function submitAuth(context, refreshCaptcha) {
+  const challenge = context.challenge;
+  if (!challenge) return false;
+  if (Date.now() >= new Date(challenge.meta.expires).getTime()) throw Error('认证请求已过期，请等待新的请求或重新连接。');
+  const image = $('captchaImage');
+  const value = $('authValue')?.value || '';
+  if (!refreshCaptcha && challenge.kind === 'click-captcha' && (!context.points.length || !image?.naturalWidth)) throw Error('请先按要求点选验证码图片。');
+  if (challenge.kind !== 'click-captcha' && challenge.kind !== 'secret' && !value.trim()) throw Error('请填写认证响应。');
+  // Keep the original metadata, including the full-precision expiry, unchanged.
+  await api('auth', {response:{meta:challenge.meta, value:challenge.kind === 'secret' ? value : value.trim(), click:{points:context.points, width:image?.naturalWidth || 0, height:image?.naturalHeight || 0}, skip_secondary_auth:context.form.elements.skip_secondary_auth?.checked || false}, refresh:refreshCaptcha});
+  context.consumedKey = challengeKey(challenge);
+  showAuthWaiting(context, refreshCaptcha ? '已请求新验证码，请稍候…' : '认证内容已提交，正在等待连接状态或下一步认证…');
+  await refresh(true);
+  return false;
 }
 
-$('auth-form').onsubmit = event => { event.preventDefault(); submitAuth(); };
-$('refresh-captcha').onclick = () => submitAuth(true);
-$('auth-dialog').addEventListener('close', () => {
-  activeChallenge = null;
-  $('auth-value').value = '';
-  $('captcha-image').removeAttribute('src');
-  $('auth-link').removeAttribute('href');
-  points = [];
-});
-
-async function loadLogs() {
-  const query = new URLSearchParams({connection: $('log-connection').value, group: $('log-group').value});
-  const records = await api('logs?' + query);
-  $('log-output').textContent = records.map(record => [
-    new Date(record.at).toLocaleString(),
-    record.connection && '连接=' + record.connection,
-    record.group && '组=' + record.group,
-    record.rule && '规则=' + record.rule,
-    record.target && '目标=' + record.target,
-    record.message
-  ].filter(Boolean).join('  ')).join('\n') || '暂无日志';
+function logKey() { return JSON.stringify([$('logConnSelect').value, $('logGroupSelect').value]); }
+function errorLog(record) {
+  return /(?:(?:^|[^a-z])(?:fail(?:ed|ure)?|error|timeout|timed out|denied|refused|unavailable|expired|invalid|unreachable|rejected)(?=$|[^a-z])|失败|错误|超时|拒绝|不可用)/i.test(record.message || '');
 }
-$('refresh-logs').onclick = () => loadLogs().catch(error => notice(error.message, true));
-$('log-connection').onchange = $('log-group').onchange = $('refresh-logs').onclick;
-refresh().then(() => {
-  if (initialConnection) openAuth(initialConnection).catch(error => notice(error.message, true));
-});
-setInterval(() => {
-  if (document.visibilityState === 'visible') {
-    refresh();
-    if (currentTab === 'logs') loadLogs().catch(error => notice(error.message, true));
+function visibleLogs() { return logFilter === 'error' ? logRecords.filter(errorLog) : logRecords; }
+function renderLogs() {
+  const records = visibleLogs();
+  const description = [$('logConnSelect').value || '全部连接', $('logGroupSelect').value || '全部连接组'].join(' · ');
+  $('logSummaryBar').textContent = description + ' · 共 ' + records.length + ' 条';
+  const signature = JSON.stringify([records, logFilter, logsLoaded]);
+  if (signature === renderedLogs) return;
+  renderedLogs = signature;
+  const root = $('logsBody');
+  root.innerHTML = records.map(record => {
+    const route = [record.group || '—', record.rule || '—'].join(' / ');
+    return `<div class="log-line"><span class="log-ts">${escapeHTML(timeText(record.at))}</span><span><span class="log-tag" title="${escapeHTML(record.connection || '后台管理')}">${escapeHTML(record.connection || '后台管理')}</span></span><span class="log-route" title="${escapeHTML(route)}">${escapeHTML(route)}</span><span class="log-target" title="${escapeHTML(record.target || '—')}">${escapeHTML(record.target || '—')}</span><span class="${errorLog(record) ? 'log-msg-err' : /\b(?:ready|listening|opened)\b/.test(record.message) ? 'log-msg-ok' : 'log-msg-info'}">${escapeHTML(record.message)}</span></div>`;
+  }).join('') || `<div class="log-empty">${!logsLoaded ? '正在加载日志…' : '暂无匹配的日志记录'}</div>`;
+}
+async function loadLogs(force = false) {
+  const key = logKey();
+  if (logRequest?.key === key) { if (!force) return logRequest.promise; await logRequest.promise; }
+  if (key !== logSelection) {
+    logSelection = key; logRecords = []; logsLoaded = false; renderedLogs = '';
+    $('logError').hidden = true; renderLogs();
   }
-}, 2500);
+  const number = ++logRequestNumber;
+  const promise = (async () => {
+    try {
+      const query = new URLSearchParams({connection:$('logConnSelect').value, group:$('logGroupSelect').value});
+      const records = await api('logs?' + query);
+      if (number !== logRequestNumber || key !== logKey()) return;
+      if (records !== null && !Array.isArray(records)) throw Error('管理器日志格式不正确。');
+      logRecords = (records || []).slice().sort((a,b) => b.sequence - a.sequence); logsLoaded = true;
+      $('logError').hidden = true; renderLogs();
+    } catch (error) {
+      if (number !== logRequestNumber || key !== logKey()) return;
+      $('logError').textContent = error.message + (logsLoaded ? ' 当前显示上次读取的日志。' : '');
+      $('logError').hidden = false;
+      if (!logsLoaded) $('logsBody').replaceChildren(node('div', '日志暂时无法加载', 'empty-state'));
+    }
+  })();
+  logRequest = {key, promise};
+  try { await promise; } finally { if (logRequest?.promise === promise) logRequest = null; }
+}
+function logsText(records) {
+  return records.map(record => [timeText(record.at), record.connection && '连接=' + record.connection, record.group && '组=' + record.group, record.rule && '规则=' + record.rule, record.target && '目标=' + record.target, record.message].filter(Boolean).join('  ')).join('\n');
+}
+
+async function handleAction(control) {
+  const {action, id} = control.dataset;
+  switch (action) {
+    case 'view': switchView(control.dataset.view); break;
+    case 'theme': setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'); break;
+    case 'refresh': await refresh(true); if (currentView === 'logs') await loadLogs(true); break;
+    case 'register': registerConnection(); break;
+    case 'group-new': editGroup(); break;
+    case 'group-edit': editGroup(id); break;
+    case 'show-groups': switchView('groups'); break;
+    case 'connection-start': await connectionAction(id, 'start'); break;
+    case 'connection-stop': await connectionAction(id, 'stop'); break;
+    case 'connection-restart': await connectionAction(id, 'restart'); break;
+    case 'connection-remove': confirmAction('移除连接登记', {before:'确定移除「', name:id, after:'」的登记吗？本地 YAML 配置文件不会被删除。'}, '移除', async () => { await connectionAction(id, 'remove'); toast('已移除 ' + id); }); break;
+    case 'stop-all': await connectionAction('all', 'stop'); toast('已停止全部连接'); break;
+    case 'group-start': await groupAction(id, 'start'); break;
+    case 'group-stop': await groupAction(id, 'stop'); break;
+    case 'group-remove': confirmAction('移除连接组', {before:'确定移除连接组「', name:id, after:'」吗？该组代理入口将停止监听。'}, '移除', () => groupAction(id, 'remove')); break;
+    case 'auth': openAuth(id); break;
+    case 'connection-logs': $('logConnSelect').value = id; $('logGroupSelect').value = ''; switchView('logs'); break;
+    case 'group-logs': $('logConnSelect').value = ''; $('logGroupSelect').value = id; switchView('logs'); break;
+    case 'copy': await copyText(control.dataset.copy); break;
+    case 'refresh-logs': await loadLogs(true); break;
+    case 'log-filter':
+      logFilter = control.dataset.filter;
+      document.querySelectorAll('[data-action="log-filter"]').forEach(item => { item.classList.toggle('active', item === control); item.setAttribute('aria-pressed', String(item === control)); });
+      renderLogs(); break;
+    case 'copy-logs': {
+      const records = await api('logs');
+      if (!records?.length) { toast('当前没有可复制的日志'); break; }
+      await copyText(logsText(records.slice().sort((a,b) => b.sequence - a.sequence))); break;
+    }
+    case 'stop-manager':
+      confirmAction('停止后台管理', '停止后台管理将关闭所有组入口和连接，当前代理流量会立即中断。确定继续吗？', '确认停止', async () => {
+        await api('stop', {});
+        stopRequested = true; managerState = 'stopping'; syncControls();
+        $('daemonText').textContent = '正在停止'; $('daemonDot').className = 'status-dot dot-connecting';
+        $('daemonText').parentElement.title = '正在停止后台管理器';
+        showNotice('停止请求已接受，后台正在关闭连接和组入口。下方保留停止前最后一次读取的状态。');
+      }); break;
+  }
+}
+document.addEventListener('click', event => {
+  const control = event.target.closest('button[data-action]');
+  if (!control || control.disabled) return;
+  handleAction(control).catch(error => toast(error.message, true));
+});
+document.addEventListener('change', async event => {
+  const control = event.target;
+  if (!control.matches('input[data-action="auto-connect"]')) return;
+  const enabled = control.checked, id = control.dataset.id;
+  // Until the server confirms the change, retain the last reported value.
+  control.checked = !!snapshot.connections.find(connection => connection.config.id === id)?.config.auto_connect;
+  try { await connectionAction(id, 'auto-connect', {auto_connect:enabled}); }
+  catch (error) { toast(error.message, true); }
+});
+$('logConnSelect').addEventListener('change', () => loadLogs());
+$('logGroupSelect').addEventListener('change', () => loadLogs());
+let savedTheme = 'light';
+try { if (localStorage.getItem('tinyrill-theme') === 'dark') savedTheme = 'dark'; } catch { /* Use the default theme. */ }
+setTheme(savedTheme); syncControls();
+refresh().then(() => { if (initialConnection && managerState === 'running') openAuth(initialConnection); });
+function poll() {
+  if (document.visibilityState !== 'visible' || (stopRequested && managerState === 'offline')) return;
+  refresh();
+  if (!stopRequested && currentView === 'logs') loadLogs();
+}
+setInterval(poll, 2500);
+document.addEventListener('visibilitychange', poll);

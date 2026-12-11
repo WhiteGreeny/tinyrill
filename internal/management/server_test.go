@@ -57,7 +57,7 @@ func TestManagerServerLifecycleAndEmbeddedPage(t *testing.T) {
 		return true
 	})
 	defer client.Close()
-	for _, path := range []string{"/", "/app.js", "/style.css"} {
+	for _, path := range []string{"/", "/app.js", "/style.css", "/logo.svg", "/logo-light.svg", "/favicon.ico"} {
 		response, err := client.http.Get("http://" + client.Endpoint.Address + path)
 		if err != nil {
 			t.Fatal(err)
@@ -76,7 +76,7 @@ func TestManagerServerLifecycleAndEmbeddedPage(t *testing.T) {
 		t.Fatal(err)
 	}
 	snapshot, err := client.Snapshot(ctx)
-	if err != nil || len(snapshot.Connections) != 1 || snapshot.Connections[0].Status.State != "stopped" {
+	if err != nil || snapshot.SummaryState != "stopped" || len(snapshot.Connections) != 1 || snapshot.Connections[0].Status.State != "stopped" {
 		t.Fatalf("registration: %#v %v", snapshot, err)
 	}
 	if err := client.Call(ctx, http.MethodPost, "/api/stop", struct{}{}, nil); err != nil {

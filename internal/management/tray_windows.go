@@ -33,6 +33,8 @@ const (
 	trayUpdate   = 0x8002
 	trayOpen     = 0x8003
 	trayNotice   = 0x8004
+	// NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP (version 4 needs the latter).
+	trayIconFlags = 1 | 2 | 4 | 0x80
 )
 
 type trayPoint struct{ X, Y int32 }
@@ -139,6 +141,9 @@ func RunTray(ctx context.Context, dir string) error {
 	var actionNotice string
 	var hwnd uintptr
 	var icon trayIcon
+	module, _, _ := trayKernel32.NewProc("GetModuleHandleW").Call(0)
+	artwork := trayArtwork{module: module, handles: make(map[trayImageKey]uintptr)}
+	defer artwork.close()
 	seenAuth := map[string]bool{}
 	notify := trayShell32.NewProc("Shell_NotifyIconW")
 	reportAction := func(message string) {
@@ -251,26 +256,40 @@ func RunTray(ctx context.Context, dir string) error {
 		mu.Lock()
 		current, statusError := snapshot, latestError
 		mu.Unlock()
-		ready, waiting := 0, 0
+		summary := "stopped"
+		tip := "tinyrill · 管理器暂时不可用"
 		var newlyWaiting string
-		for _, c := range current.Connections {
-			if c.Status.State == "ready" {
-				ready++
-			}
-			if c.PendingAuth {
-				waiting++
-				if !seenAuth[c.Config.ID] {
-					newlyWaiting = c.Config.ID
+		if statusError == "" {
+			ready, waiting := 0, 0
+			pending := make(map[string]bool)
+			for _, c := range current.Connections {
+				if c.Status.State == "ready" {
+					ready++
+				}
+				if c.PendingAuth || c.Status.State == "waiting_auth" {
+					waiting++
+				}
+				if c.PendingAuth {
+					pending[c.Config.ID] = true
+					if !seenAuth[c.Config.ID] {
+						newlyWaiting = c.Config.ID
+					}
 				}
 			}
-			seenAuth[c.Config.ID] = c.PendingAuth
+			seenAuth = pending
+			summary = current.SummaryState
+			if summary == "" {
+				summary = current.summaryState() // An already running manager can predate summary_state.
+			}
+			label := trayState(summary)
+			if summary == "stopped" {
+				label = "暂无活动连接"
+			}
+			tip = fmt.Sprintf("tinyrill · %s · %d/%d 个连接就绪 · %d 个等待认证", label, ready, len(current.Connections), waiting)
 		}
-		tip := fmt.Sprintf("tinyrill · %d/%d 个连接就绪 · %d 个等待认证", ready, len(current.Connections), waiting)
-		if statusError != "" {
-			tip = "tinyrill · 管理器暂时不可用"
-		}
+		icon.Icon = artwork.icon(summary)
 		setTrayText(icon.Tip[:], tip)
-		icon.Flags = 1 | 2 | 4
+		icon.Flags = trayIconFlags
 		if newlyWaiting != "" {
 			icon.Flags |= 0x10
 			setTrayText(icon.Title[:], "tinyrill 需要认证")
@@ -282,7 +301,7 @@ func RunTray(ctx context.Context, dir string) error {
 	messageName, _ := windows.UTF16PtrFromString("TaskbarCreated")
 	taskbarMessage, _, _ := trayUser32.NewProc("RegisterWindowMessageW").Call(uintptr(unsafe.Pointer(messageName)))
 	addIcon := func() bool {
-		icon.Flags = 1 | 2 | 4
+		icon.Flags = trayIconFlags
 		result, _, _ := notify.Call(0, uintptr(unsafe.Pointer(&icon)))
 		icon.Version = 4
 		notify.Call(4, uintptr(unsafe.Pointer(&icon)))
@@ -308,7 +327,7 @@ func RunTray(ctx context.Context, dir string) error {
 			mu.Lock()
 			message := actionNotice
 			mu.Unlock()
-			icon.Flags = 1 | 2 | 4 | 0x10
+			icon.Flags = trayIconFlags | 0x10
 			setTrayText(icon.Title[:], "tinyrill")
 			setTrayText(icon.Info[:], message)
 			icon.InfoFlags = 1
@@ -321,16 +340,23 @@ func RunTray(ctx context.Context, dir string) error {
 			cancel()
 			trayUser32.NewProc("PostQuitMessage").Call(0)
 			return 0
+		case 0x1a, 0x7e, 0x2e0, 0x31a: // Settings, display, DPI or theme changed.
+			if icon.Window != 0 {
+				artwork.readSettings()
+				updateIcon()
+			}
+			return 0
 		}
 		if taskbarMessage != 0 && uintptr(message) == taskbarMessage {
+			artwork.readSettings()
 			addIcon()
+			updateIcon()
 			return 0
 		}
 		result, _, _ := trayUser32.NewProc("DefWindowProcW").Call(window, uintptr(message), wparam, lparam)
 		return result
 	})
 	name, _ := windows.UTF16PtrFromString(trayClassName(dir))
-	module, _, _ := trayKernel32.NewProc("GetModuleHandleW").Call(0)
 	class := trayWindowClass{Size: uint32(unsafe.Sizeof(trayWindowClass{})), Proc: proc, Instance: module, Name: name}
 	registered, _, _ := trayUser32.NewProc("RegisterClassExW").Call(uintptr(unsafe.Pointer(&class)))
 	if registered == 0 {
@@ -341,8 +367,8 @@ func RunTray(ctx context.Context, dir string) error {
 	if hwnd == 0 {
 		return errors.New("cannot create the tray window")
 	}
-	iconHandle, _, _ := trayUser32.NewProc("LoadIconW").Call(0, 32512)
-	icon = trayIcon{Size: uint32(unsafe.Sizeof(trayIcon{})), Window: hwnd, ID: 1, Callback: trayCallback, Icon: iconHandle}
+	artwork.readSettings()
+	icon = trayIcon{Size: uint32(unsafe.Sizeof(trayIcon{})), Window: hwnd, ID: 1, Callback: trayCallback, Icon: artwork.icon("stopped")}
 	setTrayText(icon.Tip[:], "tinyrill · 后台连接管理")
 	if !addIcon() {
 		trayUser32.NewProc("DestroyWindow").Call(hwnd)
