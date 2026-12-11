@@ -9,6 +9,10 @@
 
 ## 本地验证与打包
 
+Windows 的 amd64 和 arm64 构建会自动链接仓库根目录中对应架构的 `.syso` 图标资源，管理页面的图标从 `internal/management/web/` 嵌入。更新 `assets/tinyrill-logo-dark.svg` 后，在 Visual Studio 开发者命令提示符中运行 `node scripts/generate-icons.cjs` 可重新生成这些资源。生成成功后，程序图标和八个浅色、深色托盘图标的多尺寸 ICO 保存在 `assets/icons/`，与原稿、两份 `.syso` 和网页图标一起提交到 Git。`_build/icons/` 是资源编译时使用的临时目录。
+
+生成脚本使用 Node.js 模块 `sharp` 0.35.5 和 `xml-js` 1.6.11。它用 Windows SDK 的 `rc.exe` 和 Visual Studio 的 `cvtres.exe` 编译图标，再用 LLVM 的 `llvm-objcopy` 移除 Go 链接器不接受的编译器标识 `@comp.id`。也可以通过环境变量 `TINYRILL_OBJCOPY` 指定 LLVM 工具的完整路径，包括 Rust 工具链提供的 `rust-objcopy.exe`。
+
 使用 PowerShell 7.3+，在干净工作树运行：
 
 ```powershell
