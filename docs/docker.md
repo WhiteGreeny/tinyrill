@@ -1,30 +1,27 @@
-# rootless Podman
+# 使用 rootless Podman 运行
 
-镜像直接复制 `scripts/release.ps1` 生成的 Linux 二进制，没有独立认证实现。需要已配置普通用户 user namespace 的 Linux Podman；Windows/macOS 上由 Linux 虚拟机承载运行。
+本指南使用 Linux 上的 rootless Podman，每个容器以前台 `run` 方式运行一条连接。镜像直接使用同版本 Linux 可执行文件。主机无需向容器提供 TUN 设备或网络管理权限。
 
-## 构建
+仓库中的 `docker-compose.yml` 使用 Podman 的 `keep-id` 用户映射和 `:U` 卷选项。以下命令面向 Podman，使用 Docker Compose 时需要另外处理用户映射和卷权限。
 
-在干净提交上运行（PowerShell 7.3+，Windows 也可以交叉构建 Linux）：
+## 准备镜像
 
-```powershell
-pwsh scripts/release.ps1 -TargetOS linux -TargetArch amd64 -Version candidate
-```
+如果发行版提供镜像归档，使用 `podman load -i <镜像归档路径>` 导入，然后将后文的 `localhost/tinyrill:local` 换成实际镜像名和标签。
 
-然后在有 Podman 的 Linux 环境构建同架构镜像：
+从源码构建时，先在干净的 Git 工作目录中[生成 Linux 运行包](releasing.md)。以下命令以 Linux amd64 和本地版本名 `local` 为例。
 
 ```sh
+pwsh scripts/release.ps1 -TargetOS linux -TargetArch amd64 -Version local
 podman build --no-cache --build-arg TARGETARCH=amd64 \
-  --build-arg VERSION=candidate --build-arg COMMIT="$(git rev-parse HEAD)" \
-  -t localhost/tinyrill:candidate .
+  --build-arg VERSION=local --build-arg COMMIT="$(git rev-parse HEAD)" \
+  -t localhost/tinyrill:local .
 ```
 
-基础镜像已固定 digest；构建上下文只允许发布二进制与许可证。二进制读取自 `dist/candidate/tinyrill-candidate-linux-amd64/`；VERSION 必须和发布目录一致。使用 `--no-cache` 避免部分 Podman/Buildah 版本跨构建参数复用旧 LABEL；版本与 revision 必须和二进制的 `version` 输出一致。arm64 使用对应发布目录和 TARGETARCH；本地架构必须匹配，或使用另行配置的模拟环境。源码包、平台验证包在 `dist/candidate/`，分发镜像时一起提供。
+Dockerfile 从 `dist/local/tinyrill-local-linux-amd64/` 读取程序和许可文件。版本名、架构及源码提交应与运行包一致。在 arm64 主机上构建时，将两条命令里的 `amd64` 均替换为 `arm64`。
 
-也可用 `bash scripts/container-smoke.sh candidate` 完成上述构建及受限启动检查，再用 `bash scripts/scan-image.sh candidate` 导出和扫描 `localhost/tinyrill:candidate`。镜像本身只增加根证书等基础运行材料与许可声明，没有额外的认证实现。
+## 配置并启动
 
-## 前台运行
-
-复制 `examples/customer-container.yaml` 为 `local/customer-a-container.yaml`，编辑网关与账户。该配置在容器内监听 0.0.0.0；主机仅发布回环端口。EC 旧 TLS 兼容按该客户明确配置，默认不开启。
+在当前目录建立 `local/`，把[容器配置示例](../examples/customer-container.yaml)复制为 `local/customer-a-container.yaml`。修改网关、账户和连接 ID。容器内的程序只能访问已挂载的文件，引用私有 CA 或证书时请额外只读挂载，并在 YAML 中使用容器内路径。
 
 ```sh
 podman volume create customer-a-state
@@ -36,29 +33,45 @@ podman run --rm -it --name tinyrill-a \
   -p 127.0.0.1:21999:10999 \
   -v "$PWD/local/customer-a-container.yaml:/run/tinyrill/customer.yaml:ro,Z" \
   -v customer-a-state:/state:U \
-  localhost/tinyrill:candidate
+  localhost/tinyrill:local
 ```
 
-镜像默认非 root UID 65532。keep-id 映射当前用户，`:U` 只调整该命名卷的所有者；不要对任意主机目录使用这个选项。没有 host 网络、容器 socket、/dev/net/tun 或 NET_ADMIN。`:Z` 用于启用 SELinux 的主机。参考 [Podman run 的卷与用户映射](https://docs.podman.io/en/latest/markdown/podman-run.1.html)。
+按终端提示登录。连接就绪后，在主机上的应用中使用下列地址。
 
-点选验证码使用固定的 10999 容器端口和 21999 主机回环端口，`callback_url` 必须与主机映射一致。B/C 使用各自 31999/41999 回调端口与独立卷，并修改客户 ID、协议、认证信息和 state_dir。图片 file 模式可省略回调端口，通过卷内原图与终端坐标 JSON 操作。
+| 用途 | 主机地址 | 容器端口 |
+|---|---|---|
+| SOCKS5 | `127.0.0.1:21080` | 1080 |
+| HTTP | `127.0.0.1:21081` | 1081 |
+| 点选验证码网页 | `127.0.0.1:21999` | 10999 |
 
-也提供 `docker-compose.yml` 作为 Podman Compose 示例；需前台交互时使用 `podman compose run --rm --service-ports tinyrill`，不要先后台启动再期待不可见终端收验证码。该文件使用 Podman 的 userns 扩展，未声明 Docker Compose 等价支持。
+容器内监听 `0.0.0.0`，主机只发布回环端口。点选验证码的 `auth.callback_url` 须与主机回环端口一致。若使用文件模式处理验证码，可省略回调端口。多客户同时运行时请分别设置容器名称、主机端口、连接 ID 和状态卷。
 
-## 只读 secret
+镜像以 UID 65532 运行。`keep-id` 映射当前用户，`:U` 会调整卷所有者，示例仅对专用命名卷使用该选项。`:Z` 用于启用 SELinux 的主机。用 `podman stop tinyrill-a` 停止容器，状态卷会保留。请勿上传或跨客户共享状态卷。
 
-首次版本不连接宿主凭据库。可由部署方创建 Podman secret，并设置 `auth.secret_file: /run/secrets/customer-password`、`remember_password: false`。例如从已受保护的文件导入（这里不把密码放入 argv）：
+## 使用 Podman Compose
+
+使用仓库提供的 `docker-compose.yml` 时，先将 `services.tinyrill.image` 设为实际镜像名，并准备相同的 `local/customer-a-container.yaml`。需要交互式认证时请在前台运行。
+
+```sh
+podman compose run --rm --service-ports tinyrill
+```
+
+不要同时运行使用相同主机端口或状态卷的两个实例。
+
+## 无人值守运行
+
+示例不挂载宿主机凭据库。可以从受保护的单行密码文件创建 [Podman secret](https://docs.podman.io/en/latest/markdown/podman-secret-create.1.html)。
 
 ```sh
 podman secret create customer-a-password /private/path/customer-a-password.txt
 ```
 
-在上述 run 参数中加入：
+在 `podman run` 的镜像名前加入下列参数。
 
 ```text
 --secret customer-a-password,target=customer-password,uid=65532,gid=65532,mode=0400
 ```
 
-secret 的源文件、Podman 存储、更新与删除由部署方管理；Podman secret 本身不被本客户端当作系统加密凭据库。后台运行设 `auth.interactive: never`，不用 `-it`，人工挑战时返回退出码 3。默认不配置自动重启；避免持续重新发短信或尝试失效密码。参考 [Podman secrets](https://docs.podman.io/en/latest/markdown/podman-secret-create.1.html)。
+将 `auth.secret_file` 设为 `/run/secrets/customer-password`，保留 `auth.remember_password: false`。无人值守时将 `auth.interactive` 设为 `never`，移除 `-it`。若网关要求人工输入，程序会返回退出码 3。请先处理认证，再重新启动，避免反复请求短信或尝试无效密码。
 
-`podman stop tinyrill-a` 只停止 A。状态卷保存敏感会话，不上传或与其他客户共享；删除保存的密码和清除会话是独立操作，详见 [配置参考](configuration.md)。
+配置项参见 [YAML 配置参考](configuration.md)，挂载参数参见 [Podman run 文档](https://docs.podman.io/en/latest/markdown/podman-run.1.html)。

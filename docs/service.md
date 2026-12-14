@@ -1,23 +1,43 @@
-# 作为后台服务运行
+# 后台服务与登录启动
 
-[连接组与后台管理](manager.md)支持后台认证、稳定组端口、Windows 托盘以及 Windows/Linux 登录启动集成。多连接使用方式优先参考该文档。托管模式可保留 `auth.interactive: auto`，通过管理界面完成认证。
+| 使用场景 | 建议方式 |
+|---|---|
+| 登录桌面后启动多个 VPN，需要输入密码或验证码 | 使用内置管理器，启用登录启动和每条连接的自动连接 |
+| 单个客户需要长期无人值守运行 | 由用户级服务管理器运行 `tinyrill run --config ...` |
+| 每个客户独立部署到容器 | 参考 [rootless Podman](docker.md) |
 
-下文保留使用外部服务管理器直接运行单客户 `run` 的方式，适用于现有候选版本和无人值守部署。
+## 启用管理器登录启动
 
-先前台完成认证与实际业务验证。后台设置 `auth.interactive: never`；密码可用只读 secret 文件或已解锁的原生凭据服务，age-file 需要前台口令，不适合作为无交互服务密码源。
+先通过[管理页面](manager.md)登记配置并完成一次连接。为需要随管理器启动的连接打开“自动连接”。管理器登录启动与单条连接的自动连接可以独立设置。
 
-每客户一个普通用户进程、独立 YAML/状态目录/监听端口。无需系统网络管理员权限。程序自身仅对已有会话做有限恢复；外部管理器默认不要自动重启。退出 3/4 需人工认证或修改凭据，不能通过无限重启解决。
+```sh
+tinyrill autostart enable
+tinyrill autostart status
+```
 
-Linux 可使用用户级 systemd 服务（路径替换为实际绝对路径）：
+- **Windows** 在当前用户的 `Run` 注册表项登记 `manager start`。下次登录后管理器显示托盘图标，点击通知可完成认证。
+- **Linux** 使用用户级 `tinyrill-manager.service`，依赖 `systemctl --user`。服务会在后续用户会话中启动，退出登录后能否继续运行由系统的用户服务策略决定。
+
+要立即打开管理页面，使用 `tinyrill manager ui`。`tinyrill autostart disable` 取消后续登录启动。要停止当前管理器和全部托管连接，使用 `tinyrill manager stop`。
+
+## 单条连接无人值守运行
+
+先在前台确认实际业务可达，停止前台进程后再启动服务。每条连接使用独立的客户 YAML、状态目录和代理端口。不要同时在管理器中启动同一条连接。
+
+为无人值守进程设置 `auth.interactive: never`。使用受限的只读密码文件 `auth.secret_file`，或当前用户已解锁的系统凭据库。`age-file` 需要单独输入解锁口令。涉及短信、验证码或外部登录的流程可能仍需人工处理。
+
+### Linux 用户级 systemd 服务
+
+将以下内容保存到 `~/.config/systemd/user/tinyrill-alpha.service`，将程序和配置路径替换为实际绝对路径。
 
 ```ini
 [Unit]
-Description=tinyrill customer-a
+Description=tinyrill alpha-office
 After=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/absolute/path/tinyrill run --config /absolute/path/customer-a.yaml
+ExecStart=/absolute/path/tinyrill run --config /absolute/path/profiles/alpha-office.yaml
 Restart=no
 TimeoutStopSec=20
 UMask=0077
@@ -28,10 +48,20 @@ PrivateTmp=true
 WantedBy=default.target
 ```
 
-保存为用户配置目录中的 `systemd/user/tinyrill-a.service`，执行 `systemctl --user daemon-reload`、`systemctl --user start tinyrill-a`。只读 secret 与状态路径必须对该用户可用。启用文件系统隔离时也需保留 Secret Service 的本地 D-Bus 访问；不要将整个凭据库挂入容器。
+```sh
+systemctl --user daemon-reload
+systemctl --user enable --now tinyrill-alpha.service
+systemctl --user status tinyrill-alpha.service
+```
 
-Windows 使用当前用户的任务计划或受支持的服务包装器，macOS 使用当前用户 LaunchAgent，传入的参数仅含 `run --config <绝对路径>`。具体进程管理器安装与策略由部署环境决定。前台挑战发生时停止后台实例，使用同一用户、配置和状态目录前台运行；独占锁会阻止两者同时使用。
+使用 `systemctl --user disable --now tinyrill-alpha.service` 停止服务并取消启动。服务用户需要能读取配置和引用文件，并能写入状态目录。使用 Secret Service 时还需保留对本地 D-Bus 的访问。
 
-stdout 是状态 JSON，stderr 是诊断；后台没有交互图像。判断业务可用应同时检查 `ready` 与业务探测。查看实际退出码；不要只以进程存在作为健康标志。停止进程后现有 TCP 连接会关闭，不承诺断线无损恢复。
+### Windows 与 macOS
 
-容器运行见 [Podman 文档](docker.md)。
+Windows 可使用当前用户的任务计划，macOS 可使用当前用户的 LaunchAgent。程序参数填写 `run --config <配置文件绝对路径>`，不要在命令行传递密码。确认启动环境可以访问所需的凭据库和文件。
+
+## 处理断线和人工认证
+
+`run` 的标准输出是 JSON 状态事件，标准错误包含诊断。`ready` 表示初始化完成，业务可用性还需通过目标服务确认。断线恢复后，应用需要重新建立 TCP 连接。
+
+若遇到[退出码 3 或 4](troubleshooting.md#前台进程退出码)，先停止自动重启。使用同一用户、配置和状态目录在前台处理登录，人工操作前将 `auth.interactive` 改为 `auto`。处理完成后停止前台进程，再恢复无人值守配置并启动服务。

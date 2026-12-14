@@ -1,54 +1,68 @@
-# 构建与候选发布
+# 从源码构建与发布
 
-## 可复现输入
+## 编译客户端
 
-- `.go-version` 固定 Go 1.27.4，`go.mod` 要求至少该版本；`go.sum` 固定依赖校验值。
-- GitHub Actions 使用完整提交 SHA，默认 contents:read，不使用上游发布凭据、AUR 更新或自动移动 tag。
-- Dockerfile 固定 Distroless digest，只复制同一 Linux 发布二进制。容器没有 Go 编译器和额外认证脚本。
-- Windows/Linux 静态 Go 构建；macOS 在原生 macOS 上启用 CGO，以编译并链接 Keychain Services。不能将 CGO=0 的 macOS 构建称为完整原生凭据支持。
+在仓库根目录使用 `.go-version` 指定的 Go 版本。当前为 Go 1.27.4。Windows 和 Linux 的发布包关闭 CGO。macOS 需要在本机启用 CGO 并安装系统编译工具，才能使用 Keychain。
 
-## 本地验证与打包
+Linux 和 macOS 使用以下命令。
 
-Windows 的 amd64 和 arm64 构建会自动链接仓库根目录中对应架构的 `.syso` 图标资源，管理页面的图标从 `internal/management/web/` 嵌入。更新 `assets/tinyrill-logo-dark.svg` 后，在 Visual Studio 开发者命令提示符中运行 `node scripts/generate-icons.cjs` 可重新生成这些资源。生成成功后，程序图标和八个浅色、深色托盘图标的多尺寸 ICO 保存在 `assets/icons/`，与原稿、两份 `.syso` 和网页图标一起提交到 Git。`_build/icons/` 是资源编译时使用的临时目录。
-
-生成脚本使用 Node.js 模块 `sharp` 0.35.5 和 `xml-js` 1.6.11。它用 Windows SDK 的 `rc.exe` 和 Visual Studio 的 `cvtres.exe` 编译图标，再用 LLVM 的 `llvm-objcopy` 移除 Go 链接器不接受的编译器标识 `@comp.id`。也可以通过环境变量 `TINYRILL_OBJCOPY` 指定 LLVM 工具的完整路径，包括 Rust 工具链提供的 `rust-objcopy.exe`。
-
-使用 PowerShell 7.3+，在干净工作树运行：
-
-```powershell
-go mod verify
-go vet ./...
-go test -count=1 -timeout=120s ./...
-pwsh scripts/release.ps1 -TargetOS windows -TargetArch amd64 -Version candidate
-pwsh scripts/release.ps1 -TargetOS linux -TargetArch amd64 -Version candidate
+```sh
+go build -trimpath -o tinyrill .
 ```
 
-Linux/macOS 另运行 `go test -race -count=1 -timeout=180s ./...`。输出位于 `dist/<version>/`，目标已存在时脚本拒绝覆盖；使用新版本号或移走不完整构建。同一版本不同平台必须来自同一提交，脚本检查 `release.json` 与源码归档 SHA256。Windows/Linux 可交叉构建 amd64/arm64，实际运行验收分别记录。macOS 发布必须使用本机编译器，不在 Windows 上伪造完成状态。
+Windows PowerShell 使用以下命令。
 
-交付分为三类，文件名包含版本、操作系统和架构：
+```powershell
+go build -trimpath -o tinyrill.exe .
+```
 
-| 归档 | 内容与用途 |
+运行 `tinyrill version` 可以查看版本、提交号、平台和 Go 版本。普通构建使用开发版标识，发布脚本写入指定版本及 Git 提交号。
+
+管理页面从 `internal/management/web/` 嵌入可执行文件，无需另外安装前端依赖。修改页面后，需重新构建、停止旧管理器并启动新程序。停止管理器会断开所有托管连接。
+
+## 打包
+
+发布脚本需要 Git、PowerShell 7.3 或更高版本和干净的工作目录。在准备发布的提交上运行以下命令。示例用 `local` 表示本地版本名，正式发布时换为对应版本。
+
+```powershell
+pwsh scripts/release.ps1 -TargetOS windows -TargetArch amd64 -Version local
+pwsh scripts/release.ps1 -TargetOS linux -TargetArch amd64 -Version local
+```
+
+Windows 和 Linux 支持 amd64 和 arm64 交叉构建。在 macOS 本机运行 `pwsh scripts/release.ps1 -Version local` 时，默认使用主机系统和架构。不同平台的同一版本须来自同一个提交。脚本会核对已有源码包的提交和校验值，并拒绝覆盖同名输出。
+
+输出位于 `dist/<version>/`。Windows 运行包和验证附件使用 ZIP，Linux 和 macOS 使用 tar.gz。
+
+| 归档 | 内容 |
 |---|---|
-| `tinyrill-<version>-<os>-<arch>.zip` / `.tar.gz` | 运行包，共 8 个文件：主程序、EC/aTrust/OpenVPN 三份 YAML 示例、短说明、LICENSE、合并的第三方许可声明、SHA256SUMS |
-| `tinyrill-<version>-<os>-<arch>-verification.zip` / `.tar.gz` | 同平台验证附件：完整文档、示例、验收脚本、SBOM、源码/二进制扫描、build-info、provenance、逐依赖原始许可证与校验清单 |
-| `tinyrill-<version>-source.tar.gz` | 对应完整 Git 提交的源码和构建脚本，同一版本的所有平台共用 |
+| `tinyrill-<version>-<os>-<arch>` | 客户端、三份连接示例、快速开始说明、许可证、第三方声明和校验清单 |
+| `tinyrill-<version>-<os>-<arch>-verification` | 使用文档、配套截图、公开示例、检查脚本、依赖清单、扫描结果、构建记录和逐项许可文件 |
+| `tinyrill-<version>-source.tar.gz` | 通过 `git archive HEAD` 生成的完整提交内容，包括构建脚本。各平台共用一份 |
 
-运行只需要可执行文件、所选配置及该配置明确引用的文件。文档、扫描报告和构建工具无需放在程序旁。运行包将 Go 与依赖的原始许可声明逐字节合并为 `THIRD_PARTY_NOTICES.txt`，验证包仍保留原文件及 `licenses/index.json` 的来源索引；精简目录不丢弃许可材料。
+运行包与验证附件的说明模板位于 `scripts/release/`。如需增加离线文档、图片或示例，请同时更新 `scripts/release.ps1` 中的 `$publicFiles`，保留相对路径。源码包按提交内容归档，提交前应检查新增文件，个人配置、日志和证书应放在版本库之外或受忽略规则保护的目录内。
 
-工具固定为 govulncheck v1.9.0、cyclonedx-gomod v1.12.0，工具缓存位于忽略的 `_build/tools/<host-os>-<host-arch>/`，不进入交付。SBOM 包含 Go 标准库及许可证检测证据。`provenance.json` 用源码提交、程序 SHA256、运行归档 SHA256、源码归档 SHA256 关联三类产物，是未签名构建记录。
+## 核对构建结果
 
-govulncheck JSON 模式本身不会因发现漏洞返回失败；脚本对保存的 JSON 再执行 `-mode=convert`，以可达漏洞的非零退出码阻止打包，并保留可读文本报告。不为此重复联网扫描。
+- 每个归档旁有独立的 SHA256 文件。解压运行包或验证附件后，可以使用 `sha256sum -c SHA256SUMS`，macOS 使用 `shasum -a 256 -c SHA256SUMS`。Windows 可以使用 `Get-FileHash -Algorithm SHA256 <文件路径>` 对照相应条目。
+- 验证附件的 `provenance.json` 关联平台、工具链、提交和各文件校验值。记录未签名。`build-info.txt` 保存可执行文件中的 Go 构建信息。
+- `sbom.cdx.json` 由 cyclonedx-gomod 生成。`licenses/` 包含 Go、依赖和仓库内保留代码的许可材料。运行包使用合并后的 `THIRD_PARTY_NOTICES.txt`，来源见[第三方说明](../THIRD_PARTY.md)。
+- govulncheck 分别扫描目标平台源码和实际可执行文件。请分别阅读 `vulnerabilities-source.txt` 和 `vulnerabilities-binary.txt`。镜像需要单独检查基础系统和应用依赖。
 
-Windows 输出 ZIP，Linux/macOS 输出 tar.gz；归档旁有单独 SHA256 文件。Unix 归档内的二进制显式保留 0755 执行权限，即使交叉构建主机为 Windows。验证包解压到独立目录后，可使用其中的 `scripts/soak.ps1` 进行持续探测；重新构建的完整脚本在源码包和 Git 仓库中。
+## 容器镜像
 
-发布二进制采用 trimpath，显式版本和完整提交。时间戳位于构建记录和 SBOM；不承诺整个目录的字节级可复现。工具与模块下载由 Go 校验；扫描数据库是构建时获取的当前数据，报告记录其时间，后续发布需重扫。
+Dockerfile 使用同版本的 Linux 程序。构建和运行方法见 [rootless Podman](docker.md)。在 Linux amd64 上，可在生成对应运行包后用下列脚本构建并检查镜像，再导出镜像归档和 Trivy 扫描报告。
 
-可以使用 `sha256sum -c SHA256SUMS` 核验包内文件。Windows 可用 `Get-FileHash -Algorithm SHA256` 对照对应条目。发布源码包只包含已提交内容，不含 local/、state/、用户秘密或工作区未提交文件。
+```sh
+bash scripts/container-smoke.sh local
+bash scripts/scan-image.sh local
+```
 
-## 镜像与正式发布门槛
+GitHub Actions 生成构建附件，不会自动公开发布或推送镜像。发布时请核对版本标签与源码提交，并提供对应源码、校验值、[更新日志](../CHANGELOG.md)、许可证和验证附件。发布镜像时一并提供镜像的扫描报告。
 
-按 [Podman 指引](docker.md) 构建，运行 `bash scripts/container-smoke.sh candidate` 验证 rootless、只读根、非 root 用户、配置解析与私有状态写入；版本参数必须与发布目录一致。随后运行 `bash scripts/scan-image.sh candidate` 导出同版本镜像和 Trivy 报告到 `dist/candidate/`，保留全部严重度并对 HIGH/CRITICAL 设置失败门槛。Trivy 缓存在 `_build/scanner/`。此检查不连接客户网关。随后由客户验收覆盖认证、两个代理入口、三实例隔离、断线和长时间业务。
+## 更新应用图标
 
-只有已验证的客户/平台写入支持列表；其他能力列为待验收。对外分发时一并提供对应源码、校验和、SBOM、扫描报告、许可证、修改记录及基础镜像 digest。基础镜像的系统文件不包含在 Go SBOM 中，需另外扫描；不要将 Go 扫描通过写成镜像完全无漏洞。
+普通构建直接使用仓库中的 Windows `.syso` 和页面图标。只有修改 `assets/tinyrill-logo-dark.svg` 时才需要重新生成图标。
 
-GitHub workflow 产物只是候选归档。当前没有自动公开发布、推送镜像或 AUR 更新。实际发布使用独立版本 tag，并与已验收提交和产物校验和对应。
+在 Visual Studio 开发者命令提示符中运行 `node scripts/generate-icons.cjs`。脚本使用 Node.js 模块 `sharp` 0.35.5 和 `xml-js` 1.6.11、Windows SDK 的 `rc.exe`、Visual Studio 的 `cvtres.exe` 和 LLVM 的 `llvm-objcopy`。可通过 `TINYRILL_OBJCOPY` 指定工具路径。
+
+请同步提交 `assets/icons/`、两个架构的 `.syso` 以及 `internal/management/web/` 下的图标。中英文 README 复用管理页面的浅色和深色 Logo。

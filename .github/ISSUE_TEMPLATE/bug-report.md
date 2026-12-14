@@ -1,39 +1,31 @@
 ---
 name: Bug report
-about: 报告 tinyrill 的认证、代理或运行问题
+about: 报告连接、认证、代理、分流或管理页面的问题
 title: ''
 labels: bug
 assignees: ''
 ---
 
-请先查看 README、docs/configuration.md 和已有 Issues。诊断材料按最小必要范围提供：请勿提交密码、短信/TOTP、令牌、Cookie、客户端证书、状态目录、凭据库、验证码原图/链接或未经处理的抓包；客户域名和 IP 可用一致的占位符替换。
+请先阅读[故障排查](https://github.com/WhiteGreeny/tinyrill/blob/main/docs/troubleshooting.md)并查找已有 Issues。安全漏洞请按[安全问题报告指南](https://github.com/WhiteGreeny/tinyrill/blob/main/SECURITY.md)私下反馈。
 
-**版本与环境**
+请勿附上真实客户配置、网关地址、令牌、密码、验证码、证书、私钥、完整日志或未经处理的抓包。请用一致的虚构值替换客户名称、域名、IP 和本地路径。
 
-- `tinyrill version` 输出（包含版本、提交、平台和 Go 版本）：
-- 操作系统及架构：
-- 原生 / rootless Podman（容器请补充 Podman 版本与镜像版本）：
-- EC / aTrust 与网关版本（若已知，无需填写实际网关地址）：
-- 认证方式：密码 / 短信 / 证书 / CAS / OAuth2；是否有验证码：
+### 版本与环境
 
-**问题与预期行为**
+- 请提供 `tinyrill version` 输出、操作系统及架构。
+- 请说明使用前台命令、后台管理器、Windows 托盘、系统服务或 rootless Podman。若涉及管理页面，请附浏览器版本。
+- 请说明使用 EasyConnect、aTrust 或 OpenVPN，以及相关的认证方式和已知网关版本。
 
-**最小复现步骤**
+### 复现步骤
 
-1. 使用的命令（例如 `tinyrill run --config customer.yaml`）：
-2. 出错阶段、频率、退出码：
-3. HTTP / SOCKS5 入口，使用 IP 或域名，资源列表是否包含目标：
+1. 如何启动或登记连接？
+2. 在哪一步出现问题？是否可以重复出现？
+3. 如果涉及分流，请说明代理类型、组规则顺序、目标是域名还是 IP，以及预期和实际选中的连接。
 
-**脱敏配置**
+### 预期行为与实际结果
 
-仅提供有关的 YAML 字段；保留字段名，用占位符替换客户信息。不要添加明文 password 字段。
+请描述预期结果，以及页面提示、连接状态、失败阶段或退出码。
 
-```yaml
-```
+### 必要的脱敏信息
 
-**脱敏日志或截图**
-
-提供故障前后必要的 stdout 状态和 stderr 诊断，并再次检查客户资源与认证信息。需要关闭资源列表时使用 `--resources none`。
-
-```text
-```
+只提供与问题相关的 YAML 字段和少量日志。OpenVPN 可列出相关指令名称，请勿粘贴完整配置。分享截图前检查路径、业务地址和其他连接。管理页面的“复制全部”会包含当前筛选范围之外的记录。

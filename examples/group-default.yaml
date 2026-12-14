@@ -1,19 +1,19 @@
-# 组配置示例：先登记客户，再将 members 和 target 改为实际连接 ID。
-# 使用 tinyrill group put --file examples/group-default.yaml 应用。
+# 将三个连接登记到管理器后，把 members 和每条规则的 target 改为对应的连接 ID。
+# 应用此文件会替换 default 组。请先核对现有成员、规则和代理端口。
 id: default
 listen:
   socks5: "127.0.0.1:1080"
-  http: "" # 留空关闭 HTTP 入口。
-members:
-  - customer-a
-  - customer-b
+  http: "127.0.0.1:1081"
+members: [alpha-office, beta-dev, gamma-cloud]
 rules:
-  - name: customer-a-domains
-    domain_suffix: a.internal
-    target: customer-a
-  - name: customer-b-web
-    cidr: 10.20.0.0/16
-    ports: [80, 443]
-    target: customer-b
+  - name: alpha
+    domain_suffix: alpha.example
+    target: alpha-office
+  - name: beta
+    domain_suffix: beta.example
+    target: beta-dev
+  - name: cloud
+    cidr: 10.30.0.0/16
+    target: gamma-cloud
 default: REJECT
 disabled: false

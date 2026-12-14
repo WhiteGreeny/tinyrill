@@ -1,188 +1,192 @@
 # 连接组与后台管理
 
-后台管理器负责组入口、连接进程、认证交互和日志。每条 EasyConnect、aTrust、OpenVPN 连接仍在独立进程中运行，使用自己的客户配置、凭据和状态目录。组提供 HTTP/SOCKS5 端口，再按规则选择成员连接。系统流量接管继续由外部工具处理。
+每条连接使用一份 YAML 配置，独立运行和认证。连接组提供应用使用的 HTTP 和 SOCKS5 代理地址，再按规则把请求交给组内的连接。一条连接可以同时加入多个组。
 
-## 开始使用
+本页截图均来自 tinyrill 管理页面。连接、路径、地址和日志使用模拟数据。
 
-先按[客户配置指南](configuration.md)准备 YAML，填写实际网关和账户，确认每个客户有独立的 `id` 和 `session.state_dir`。托管连接需要人工认证时，保留 `auth.interactive: auto`。
+## 从第一条连接开始
 
-以下示例假定客户 YAML 中的 ID 是 `customer-a`，文件保存在当前目录。Windows 将 `tinyrill` 替换为 `./tinyrill.exe`，Linux 使用 `./tinyrill` 或 PATH 中的命令。
+1. 按[配置指南](configuration.md)准备客户 YAML。为每条连接设置不同的 `id` 和状态目录。需要在页面输入密码或验证码时，保留 `auth.interactive: auto`。
+2. 在 Windows 双击 `tinyrill.exe`，或执行 `tinyrill manager ui`。直接运行 `tinyrill` 也会打开管理页面。管理器已启动时会复用当前进程。
+3. 在“连接”页面点击“登记连接”，输入 YAML 的完整路径，加入 `default` 组。勾选“管理端启动时自动连接”会在登记后立即连接。取消勾选时需要手动点击“启动”。
+4. 出现“等待认证”时，点击该行的“认证”。连接就绪后，到“连接组”页面复制代理地址，填入应用的代理设置。
 
-```sh
-tinyrill manager start
-tinyrill connection add --config ./customer-a.yaml
-tinyrill connection start --id customer-a
-tinyrill connection auth --id customer-a
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/screenshots/connections-dark.png">
+  <img src="../assets/screenshots/connections-light.png" alt="五条模拟连接中有三条就绪，delta-office 正在等待认证，lab-network 已停止" width="100%">
+</picture>
 
-也可以打开管理页面，登记客户文件、启动连接，并完成密码、验证码等操作：
+上图中，`3/5` 表示五条连接中有三条已就绪。`beta-dev` 同时属于 `default` 和 `development` 两个组。配置文件路径和底部的代理地址都可以点击复制。
 
-```sh
-tinyrill manager ui
-```
+### 完成认证
 
-Windows 可通过托盘使用这些功能：
+管理页面支持输入密码、短信验证码、TOTP 动态口令、图片验证码和点选验证码。需要外部登录时，按提示打开认证页面并回填响应。认证请求有有效期，页面关闭后可以在截止时间前重新打开继续操作。
 
-```powershell
-./tinyrill.exe tray start
-```
+![delta-office 的模拟密码认证窗口，密码框为空](../assets/screenshots/authentication.png)
 
-也可以在 Windows 资源管理器中直接双击 `tinyrill.exe` 启动托盘。在已有终端中不带参数运行时，仍显示命令帮助。
+提交后，继续处理网关要求的下一步认证，直到连接就绪。如果配置了 `auth.interactive: never`，遇到人工认证时连接进程会退出。请修改配置后重新连接。
 
-托盘显示各组代理地址、成员与连接状态，提供启停、重新连接、认证和登录自动启动设置。需要认证时会显示通知；具体交互在本地管理页面完成。重复执行 `tray start` 会打开已有托盘对应的管理页面。
+### 停止或重新连接
 
-关闭终端、管理页面或退出托盘后，后台连接继续运行。菜单中的“停止全部连接”保留组入口；“停止后台管理”关闭所有连接与组入口。托盘退出与连接停止是独立操作。
+| 操作 | 影响 |
+|---|---|
+| 关闭页面 | 管理器与连接继续运行 |
+| 停止一条连接 | 该连接上的业务中断，引用它的所有组都会受到影响。其他连接继续工作 |
+| 重连 | 重新读取该连接的 YAML，原有 TCP 连接需要应用重新建立 |
+| 停止组入口 | 关闭这个组的代理端口和已有 TCP 连接。成员连接和其他组继续工作 |
+| 移除登记 | 停止该连接，移除组内成员引用和指向它的规则，指向它的默认动作改为拒绝 |
+| 点击“停止后台”、从 Windows 托盘退出或运行 `tinyrill manager stop` | 关闭组入口，断开所有托管连接并退出管理器 |
+
+手动停止会暂停该连接的自动启动，管理器重启后仍保持停止。手动启动、重连或重新启用自动连接可解除暂停。
 
 ## 默认组与代理地址
 
-首次启动管理器会建立 `default` 组，默认监听：
+首次启动时，管理器创建 `default` 组。首次向没有成员和规则的默认组登记连接时，该连接成为默认出口。继续添加成员不会自动改变出口，请根据需要设置规则。
 
-| 入口 | 地址 |
+| 应用选择的代理类型 | 默认地址 |
 |---|---|
 | SOCKS5 TCP CONNECT | `127.0.0.1:1080` |
-| HTTP / HTTPS CONNECT | `127.0.0.1:1081` |
+| HTTP 或 HTTPS CONNECT | `127.0.0.1:1081` |
 
-`connection add` 没有指定 `--group` 时加入默认组。向空组登记第一条连接时，会把它设为默认目标；继续添加成员会保留原来的默认目标。也可以通过 `--group GROUP` 加入已有自定义组。
+组端口可以在成员连接认证或重连期间保持监听。如果请求选中的连接尚未就绪，请求会失败，其余连接可以继续使用。代理没有用户名和密码认证，建议仅监听回环地址。
 
-组入口在成员连接认证、等待人工操作或重新连接时保持监听。请求选中的连接尚未就绪时返回失败，其余成员继续使用。HTTP/SOCKS5 入口没有代理密码认证，通常应保持回环监听。
-
-托管连接不使用客户 YAML 中的 `listen` 开放用户代理端口，可以将两个地址都设为 `""`。组和连接进程之间使用带认证的内部数据通道。前台 `run --config` 仍使用客户文件中的监听配置，并要求至少一个代理入口。
-
-`config-check`、`auth-info`、凭据和会话命令可以使用关闭全部客户代理入口的 YAML。代理请求的拨号超时沿用所选连接的 `session.dial_timeout`；显式 `DIRECT` 请求使用 30 秒超时。
-
-## 迁移已有前台配置
-
-先停止该客户原有的前台进程，再登记配置：
-
-```sh
-tinyrill manager import --config ./customer-a.yaml
-tinyrill connection start --id customer-a
-tinyrill connection auth --id customer-a
-```
-
-`manager import` 保留客户文件中的代理地址和流量目标。首次迁移可复用尚未配置成员和规则的默认组；后续迁移建立 `legacy-客户ID` 单连接组。原 HTTP/SOCKS5 地址分别保留，包括关闭的入口。客户文件、状态目录、凭据标识和相对路径基准不改变。
-
-迁移会检查重复 ID、配置文件、状态目录与组端口冲突。运行时被其他程序占用的端口会在组状态中显示 `listener_error`。旧进程仍在运行时，可能同时遇到端口冲突和状态目录独占锁，需要先停止旧进程。
-
-`connection add` 用于加入已有组；`manager import` 用于保留旧端口。这两种登记方式都不会重写客户 YAML。
+托管模式下，代理端口由组持有，客户 YAML 中的 `listen.socks5` 和 `listen.http` 可以都设为 `""`。前台 `run` 使用客户配置中的端口，至少保留一个地址。`config-check`、`auth-info`、凭据和会话命令都接受关闭两个端口的托管配置。
 
 ## 组规则
 
-在管理页面编辑组，或准备组 YAML 后应用：
+在“连接组”页面选择“新建连接组”或“编辑”。可以分别设置两个代理地址、成员、默认出口和有序规则。默认组可以编辑和停止，不能删除。
 
-```yaml
-id: default
-listen:
-  socks5: "127.0.0.1:1080"
-  http: ""                         # 关闭 HTTP 入口
-members: [customer-a, customer-b]
-rules:
-  - name: customer-a-domains
-    domain_suffix: a.internal
-    target: customer-a
-  - name: customer-b-network
-    cidr: 10.20.0.0/16
-    ports: [80, 443]
-    target: customer-b
-default: REJECT
-disabled: false
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/screenshots/groups-dark.png">
+  <img src="../assets/screenshots/groups-light.png" alt="default 组根据域名和网段进行分流，development 组使用另一组端口" width="100%">
+</picture>
+
+### 按照示例设置分流
+
+以图中的 `default` 组为例，先登记三份配置，分别将 `id` 设为 `alpha-office`、`beta-dev` 和 `gamma-cloud`。勾选这三个成员，将“默认出口连接”设置为“拒绝（REJECT）”。
+
+![编辑 default 组的成员、默认出口和三个匹配条件](../assets/screenshots/group-edit.png)
+
+在下方输入框依次添加 `*.alpha.example`、`*.beta.example` 和 `10.30.0.0/16`，分别选择对应的连接。点击已有规则可展开编辑规则名称、匹配条件和顺序。还可以输入单个域名或用逗号分隔的端口。取消某个成员后，页面会将指向它的规则和默认动作改为 `REJECT`，保存前请检查提示。
+
+| 应用发出的请求 | 匹配规则 | 结果 |
+|---|---|---|
+| `oa.alpha.example:443` | `alpha` | 通过 `alpha-office` 访问 |
+| `api.beta.example:443` | `beta` | 通过 `beta-dev` 访问 |
+| `10.30.8.12:5432` | `cloud` | 通过 `gamma-cloud` 访问 |
+| `other.example:80` | 默认动作 | 拒绝请求 |
+
+新请求使用保存后的规则。只改变成员和规则时，组端口和已有 TCP 连接保持不变。修改监听地址、停止组或删除组时，该组已有连接会关闭。
+
+### 使用 YAML 管理组
+
+[组配置示例](../examples/group-default.yaml)与上图的 `default` 组一致。将文件复制为 `profiles/group.yaml`，根据现有登记项修改成员 ID 和目标。`group put` 会替换同名组的完整配置，应用前请先核对现有设置。
 
 ```sh
-tinyrill group put --file ./group.yaml
 tinyrill group list
+tinyrill group put --file profiles/group.yaml
 ```
 
-| 字段 | 行为 |
+| 字段 | 含义 |
 |---|---|
-| `id` | 组标识。`default` 组可编辑或停止，不能删除。 |
-| `listen.socks5` / `listen.http` | 明确的 IP:端口；空字符串关闭对应入口。组文件中省略地址时也不监听该入口。 |
-| `members` | 已登记连接的 ID 列表，多个组可以引用同一连接。 |
-| `rules` | 按顺序选择第一个匹配项。 |
-| `rules[].domain` | 精确域名，忽略大小写和末尾点。 |
-| `rules[].domain_suffix` | 匹配域名自身及其子域名，例如 `a.internal` 匹配 `a.internal` 和 `app.a.internal`。 |
-| `rules[].cidr` | IPv4 网段，只匹配请求本身携带的 IP。 |
-| `rules[].ports` | 端口整数列表；省略或空列表表示不限。可与一个地址条件组合，各条件同时满足才匹配。 |
-| `rules[].target` / `default` | 组成员连接 ID、`DIRECT` 或 `REJECT`。默认动作省略时为 `REJECT`。 |
-| `disabled` | `true` 停止组入口，不停止成员连接。 |
+| `id` | 组标识。连接和组均不能使用保留名称 `DIRECT`、`REJECT`、`all` |
+| `listen.socks5`、`listen.http` | 明确的 IP 和端口。组文件中留空或省略某个地址会关闭对应入口 |
+| `members` | 已登记的连接 ID 列表 |
+| `rules` | 按顺序选择第一个匹配项 |
+| `rules[].domain` | 精确域名，忽略大小写和末尾点 |
+| `rules[].domain_suffix` | 域名自身及其子域名。YAML 中写 `alpha.example`，页面显示 `*.alpha.example` |
+| `rules[].cidr` | IPv4 网段，只匹配请求本身携带的 IP |
+| `rules[].ports` | 端口整数列表，省略或空列表表示不限。可单独使用，也可以与一个地址条件同时匹配 |
+| `rules[].target`、`default` | 组内连接 ID、`DIRECT` 或 `REJECT`。省略默认动作时拒绝请求 |
+| `disabled` | `true` 表示停止组入口，保留成员连接 |
 
-同一条规则的 `domain`、`domain_suffix`、`cidr` 三者至多选择一个，也可以只匹配端口。`DIRECT`、`REJECT`、`all` 是保留标识，不能作为托管连接或组的 ID。
+管理器最多登记 64 条连接和 64 个组。每组最多 256 条规则，每条规则最多填写 64 个端口，端口范围为 1–65535。
 
-域名请求先选择连接，再由该连接解析。组不会为匹配网段规则提前调用系统 DNS，也不会混合不同客户的解析缓存。EC/aTrust 的资源授权仍由对应连接检查，OpenVPN 保留其隧道访问方式。
+一条规则至少需要一个匹配条件，至多选择 `domain`、`domain_suffix`、`cidr` 中的一项。域名请求先选择连接，再由该连接解析。管理器不会为了匹配网段而提前查询系统 DNS。EC 和 aTrust 继续检查网关授权，OpenVPN 的实际可达范围由隧道与服务端决定。
 
-`DIRECT` 显式使用系统网络访问目标，其路径仍受系统路由和外部分流规则影响。选中的 VPN 不可用或拒绝目标时返回失败，不自动改选其他连接或直连。
+只有 `DIRECT` 明确选择系统网络。选中的 VPN 不可用或拒绝目标时，不会自动切换连接或直连。VPN 请求使用连接的 `session.dial_timeout`，`DIRECT` 请求的超时为 30 秒。如果两个客户使用相同地址，可给它们分配不同的组端口，详见 [mihomo 示例](mihomo.md)。
 
-只修改成员和规则时，组端口及已建立的 TCP 连接保持不变；新请求使用新规则。修改监听地址、停止组或删除组会关闭该组已有连接。移除连接登记会停止该连接、移除它在各组中的成员引用和规则，并把指向它的默认动作改为拒绝。
+## 迁移已有前台配置
 
-管理器无需配置连接之间的依赖关系。VPN 进程访问网关时使用系统网络，访问路径由主机路由和外部代理规则决定。
-
-## 命令与认证
+如果希望继续使用应用中配置的旧代理端口，先停止对应的前台进程，在登记时勾选“迁移并接管，保留原代理端口”，或者使用以下命令。示例假定客户 ID 为 `alpha-office`。
 
 ```sh
-tinyrill connection list
-tinyrill connection start --id customer-a
-tinyrill connection stop --id customer-a
-tinyrill connection restart --id customer-a
-tinyrill connection start --id all
-tinyrill connection stop --id all
-tinyrill connection auth --id customer-a
-tinyrill connection auto-connect --id customer-a --enabled true
-tinyrill connection remove --id customer-a
-
-tinyrill group list
-tinyrill group start --id default
-tinyrill group stop --id default
-tinyrill group remove --id custom-group
-
-tinyrill logs --connection customer-a --follow
-tinyrill logs --group default
-tinyrill manager status
-tinyrill manager stop
+tinyrill manager import --config profiles/alpha-office.yaml
+tinyrill connection start --id alpha-office
+tinyrill connection auth --id alpha-office
 ```
 
-连接列表和状态使用 JSON 输出。组入口状态与成员状态分别记录；代理端口可以正在监听，而某个成员仍处于 `waiting_auth` 或 `failed`。
+首次迁移可复用尚未配置成员和规则的默认组，后续迁移通常建立 `legacy-客户ID` 单连接组。原有 HTTP 和 SOCKS5 地址会保留，包括关闭的入口。原文件、相对路径基准、状态目录和凭据标识保持不变。
 
-命令行的 `connection auth` 和管理页面都可处理密码、短信、TOTP、图片及点选验证码、受支持的外部登录流程。密码保留原有隐藏输入与记住密码逻辑；管理页面中的外部登录链接由用户打开，并回填协议要求的响应。认证请求绑定客户、会话代次、一次性请求 ID 和截止时间，过期或重复响应会被拒绝。
+如果应用可以改用现有组端口，使用普通登记或 `connection add` 即可。已经登记的连接无需重复登记。
 
-`auth.interactive: never` 继续禁止人工交互；遇到需要输入的步骤时，连接会结束并显示需要认证，用户调整客户配置后重新连接。连接处于可处理的等待状态时，可以关闭页面，稍后在截止时间内重新打开。
+## 命令行管理
 
-连接进程内沿用客户文件的 `session.reconnect_attempts`。已就绪的连接进程异常退出后，管理器可按登记项的 `restart_attempts` 有限重启，默认 2 次；首次连接失败、认证被拒绝或明确要求人工处理时不会通过管理器反复启动。重建会话后原 TCP 流关闭，由应用重新建立业务连接。
+下列示例假设 `tinyrill` 可从 PATH 运行。在解压目录中，Windows PowerShell 使用 `.\tinyrill.exe`，Linux 和 macOS 使用 `./tinyrill`。
 
-手动停止的连接会记录暂停自动启动状态，管理器重启后仍保持停止。手动启动、重新连接或重新启用自动连接可解除该暂停。`auto_connect` 决定正常情况下是否随管理器启动。
-
-## 登录自动启动
+### 登记和启动
 
 ```sh
-tinyrill autostart enable
-tinyrill autostart status
-tinyrill autostart disable
+tinyrill manager start
+tinyrill connection add --config profiles/alpha-office.yaml
+tinyrill connection start --id alpha-office
+tinyrill connection auth --id alpha-office
 ```
 
-Windows 在当前用户的 `Run` 注册表项登记托盘启动命令，由托盘启动管理器；连接进程与后台管理器使用隐藏窗口启动。Linux 写入用户级 `tinyrill-manager.service`，并调用 `systemctl --user daemon-reload` 和 `enable`。这些命令在用户执行时才修改启动配置，普通 `manager start` 不注册自动启动。Windows 使用方式依据[用户登录启动项](https://learn.microsoft.com/en-us/windows/win32/setupapi/run-and-runonce-registry-keys)。
+`connection add` 默认加入 `default`，可以用 `--group development` 指定已有组。命令行登记时加 `--auto-connect` 可自动启动。`connection auth` 处理当前连接的认证请求。使用 `tinyrill manager help` 查看全部命令。
 
-启用自动启动后，已经运行的管理器继续工作；Linux 的服务在后续用户会话启动时接管启动。`autostart disable` 取消之后的自动启动，不关闭当前连接。Linux 退出用户会话后是否继续运行，由用户级服务管理策略决定。
+### 常用操作
 
-## 文件、日志与排查
+| 需求 | 命令 |
+|---|---|
+| 查看管理器状态或打开页面 | `tinyrill manager status` 或 `tinyrill manager ui` |
+| 查看连接和组 | `tinyrill connection list` 或 `tinyrill group list` |
+| 重新连接 | `tinyrill connection restart --id alpha-office` |
+| 停止一条或全部连接 | `tinyrill connection stop --id alpha-office` 或 `tinyrill connection stop --id all` |
+| 启动全部连接 | `tinyrill connection start --id all` |
+| 修改自动连接选项 | `tinyrill connection auto-connect --id alpha-office --enabled true`，关闭时改为 `false` |
+| 移除登记 | `tinyrill connection remove --id alpha-office` |
+| 启动或停止组 | `tinyrill group start --id default` 或 `tinyrill group stop --id default` |
+| 删除自定义组 | `tinyrill group remove --id development` |
+| 停止管理器 | `tinyrill manager stop` |
 
-默认管理目录是系统用户配置目录下的 `tinyrill/manager`，Windows 通常位于 `%AppData%`，Linux 使用 `$XDG_CONFIG_HOME` 或 `~/.config`。所有管理命令都支持 `--manager-dir PATH`；前台客户 YAML 的路径规则不变。
+连接列表和状态使用 JSON 输出。连接进程先按 `session.reconnect_attempts` 恢复会话。已就绪的进程因连接失败异常退出后，管理器按登记项 `restart_attempts` 尝试重启，默认最多 2 次。首次连接失败、认证被拒绝或明确要求人工处理时，管理器不会反复启动连接。
+
+## Windows 托盘与登录启动
+
+Windows 管理器启动后会显示托盘图标。托盘菜单提供各组地址、成员状态、启动和停止连接、重连、认证和登录启动设置。点击认证通知可打开管理页面。“停止全部连接（保留组入口）”保留管理器和组端口，“退出 tinyrill（断开全部连接）”会一并关闭它们。
+
+托盘图标和页面右上角的状态点按下表从上到下判断。将鼠标停在图标上可以查看说明。
+
+| 颜色 | 当前状态 |
+|---|---|
+| 玫红色 | 连接失败或组端口监听失败 |
+| 琥珀色 | 等待认证，或正在启动、连接、认证、重连或停止 |
+| 绿色 | 至少一条连接就绪，其余连接没有失败或正在处理的操作 |
+| 灰色 | 尚无活动连接或无法读取状态。只有组端口在监听时也显示灰色 |
+
+托盘图标会根据 Windows 任务栏的主题切换颜色。程序图标、页面 Logo 和浏览器标签页使用不带状态圆点的版本。旧的 `tray start` 命令仍可打开已有管理页面。若旧版托盘菜单中有“退出托盘（保持后台连接）”，升级前先退出旧托盘，再用 `tinyrill manager stop` 停止旧管理器。
+
+使用 `tinyrill autostart enable`、`tinyrill autostart status` 和 `tinyrill autostart disable` 分别启用、查询或取消登录启动。Windows 使用当前用户的 `Run` 注册表项，Linux 使用用户级 `tinyrill-manager.service`。普通启动不会注册登录启动项，取消登录启动也不会停止当前连接。Linux 用户服务和无人值守运行见[后台服务指南](service.md)。
+
+## 日志与文件位置
+
+在“日志”页面按连接和组筛选，最新记录显示在前。下图中，`default / cloud` 表示请求命中了默认组的 `cloud` 规则，`other.example:80` 则被默认动作拒绝。
+
+![状态与分流日志，包含正常连接、待认证状态和被规则拒绝的请求](../assets/screenshots/logs-dark.png)
+
+“仅异常”按消息中的错误、失败和超时等文字筛选。**“复制全部”会复制管理器最近最多 500 条日志，包含当前筛选条件以外的记录。** 分享前请检查客户名称和目标地址。也可以使用 `tinyrill logs --connection alpha-office --follow` 或 `tinyrill logs --group default`。
+
+管理目录位于系统用户配置目录下的 `tinyrill/manager`。Windows 通常从 `%AppData%` 开始，Linux 使用 `$XDG_CONFIG_HOME` 或 `~/.config`。管理命令均可加 `--manager-dir PATH` 指定目录。
 
 | 文件 | 用途 |
 |---|---|
-| `manager.yaml` | 连接文件登记、自动连接和进程重启次数、组配置、日志保留设置。 |
-| `endpoint.json` | 当前管理器的本机地址与访问令牌，限制为当前用户读取。 |
-| `stopped.json` | 手动停止的连接记录。 |
-| `logs/events.jsonl` 及编号归档 | 状态、连接诊断与组分流记录。默认单文件 4 MiB、最多 3 个归档、过期归档清理期限 7 天。 |
-| `manager-start.log` / `tray-start.log` | 最近一次后台启动的错误输出。 |
+| `manager.yaml` | 连接登记、自动连接、重启次数、组规则及日志保留设置 |
+| `endpoint.json` | 管理器本机地址与访问令牌，请勿分享 |
+| `stopped.json` | 手动停止的连接记录 |
+| `logs/events.jsonl` 及编号归档 | 连接状态、诊断和分流记录 |
+| `manager-start.log` | 最近一次后台启动输出，包括 Windows 托盘初始化错误 |
 
-`manager.yaml` 的 `logs` 支持 `max_size_mb`（1–64）、`files`（1–10）和 `keep_days`（1–365）。日志按大小或跨日轮转，管理页面和 `logs` 命令返回最近最多 500 条匹配记录。认证响应、密码、内部通道令牌和验证码图像不写入管理日志。
+`manager.yaml` 中的 `logs` 支持 `max_size_mb`（1–64，默认 4）、`files`（1–10，默认 3）和 `keep_days`（1–365，默认 7）。日志按大小或跨日轮转。
 
-客户配置修改后重新连接对应客户生效；组规则通过管理页面或 `group put` 在线更新。需要手工编辑 `manager.yaml` 时，先停止管理器，再编辑、检查和启动，避免与管理操作互相覆盖：
-
-```sh
-tinyrill manager stop
-# 编辑管理目录中的 manager.yaml
-tinyrill manager config-check
-tinyrill manager start
-```
-
-遇到 `listener_error` 检查组端口；遇到状态目录被占用，检查同一客户是否还在前台运行。认证失败查看该连接日志和客户配置。管理页面失去连接后，从托盘或 `manager ui` 重新打开，取得当前管理器的访问入口。
+一般通过页面或 `group put` 更新规则。手动编辑 `manager.yaml` 前请先停止管理器，编辑后执行 `tinyrill manager config-check`，确认配置正确再运行 `tinyrill manager start`。若页面失去连接，可从托盘或 `manager ui` 重新打开。更多问题见[故障排查](troubleshooting.md)。

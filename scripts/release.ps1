@@ -169,14 +169,35 @@ try {
     $runtimeExamples = Join-Path $target 'examples'
     New-Item -ItemType Directory $runtimeExamples | Out-Null
     Copy-Item -LiteralPath examples/customer-a-ec.yaml,examples/customer-c-atrust.yaml,examples/customer-openvpn.yaml -Destination $runtimeExamples
-    $quickstart = (Get-Content docs/runtime-readme.md -Raw).Replace('@VERSION@',$Version).Replace('@PLATFORM@',"$TargetOS/$TargetArch").Replace('@COMMIT@',$revision).Replace('@SOURCE_ARCHIVE@',[IO.Path]::GetFileName($sourceArchive)).Replace('@VERIFICATION_ARCHIVE@',[IO.Path]::GetFileName($verificationArchive))
+    $quickstart = (Get-Content -LiteralPath scripts/release/runtime-readme.md -Raw -Encoding utf8).Replace('@VERSION@',$Version).Replace('@PLATFORM@',"$TargetOS/$TargetArch").Replace('@COMMIT@',$revision).Replace('@SOURCE_ARCHIVE@',[IO.Path]::GetFileName($sourceArchive)).Replace('@VERIFICATION_ARCHIVE@',[IO.Path]::GetFileName($verificationArchive))
     $quickstart | Set-Content -Encoding utf8NoBOM (Join-Path $target 'README.md')
-    Copy-Item -LiteralPath LICENSE,THIRD_PARTY.md,docker-compose.yml -Destination $verification
-    Copy-Item -LiteralPath examples,docs -Destination $verification -Recurse
-    Copy-Item -LiteralPath docs/verification-readme.md -Destination (Join-Path $verification 'README.md')
-    $acceptanceScripts = Join-Path $verification 'scripts'
-    New-Item -ItemType Directory $acceptanceScripts | Out-Null
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'soak.ps1') -Destination $acceptanceScripts
+    # Keep local notes and custom profiles out of the verification archive.
+    Copy-Item -LiteralPath LICENSE,THIRD_PARTY.md,CHANGELOG.md,SECURITY.md,docker-compose.yml -Destination $verification
+    $publicFiles = @{
+        'docs' = @(
+            'configuration.md', 'manager.md', 'openvpn.md', 'mihomo.md',
+            'docker.md', 'service.md', 'troubleshooting.md', 'releasing.md'
+        )
+        'examples' = @(
+            'customer-a-ec.yaml', 'customer-b-ec.yaml', 'customer-c-atrust.yaml', 'customer-openvpn.yaml',
+            'customer-container.yaml', 'group-default.yaml', 'mihomo.yaml', 'acceptance-targets.json'
+        )
+        'assets/screenshots' = @(
+            'connections-light.png', 'connections-dark.png', 'groups-light.png', 'groups-dark.png',
+            'authentication.png', 'group-edit.png', 'logs-dark.png'
+        )
+        'scripts' = @('soak.ps1')
+    }
+    foreach ($directory in $publicFiles.Keys) {
+        $destination = Join-Path $verification $directory
+        New-Item -ItemType Directory -Path $destination -Force | Out-Null
+        foreach ($name in $publicFiles[$directory]) {
+            Copy-Item -LiteralPath (Join-Path $directory $name) -Destination $destination
+        }
+    }
+    # The template sits two levels below the root. The archive README is at its root.
+    $verificationGuide = Get-Content -LiteralPath scripts/release/verification-readme.md -Raw -Encoding utf8
+    $verificationGuide.Replace('](../../', '](') | Set-Content -Encoding utf8NoBOM (Join-Path $verification 'README.md')
     Write-Checksums $target
     New-ReleaseArchive $target $archive $binaryName
     $provenance = [ordered]@{
@@ -185,7 +206,7 @@ try {
         upstream_baseline = '8576e7a16076c4175d6dbe276573a353cf7260be'
         go = $goVersion; goos = $TargetOS; goarch = $TargetArch; cgo = $env:CGO_ENABLED
         govulncheck = 'v1.9.0'; cyclonedx_gomod = 'v1.12.0'; created_utc = [DateTime]::UtcNow.ToString('o')
-        compatibility = 'candidate; see docs/configuration.md'; signed = $false
+        compatibility = 'See docs/configuration.md and docs/openvpn.md for supported profiles and limitations.'; signed = $false
         binary = $binaryName; binary_sha256 = (Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash.ToLowerInvariant()
         runtime_archive = [IO.Path]::GetFileName($archive); runtime_sha256 = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
         source_archive = $record.source_archive; source_sha256 = $record.source_sha256

@@ -40,3 +40,11 @@ resource-fields.json
 resource-values.json
 resource-values.xml
 auth-debug.json
+
+# Local connection status logs and runtime credentials
+/*-status.jsonl
+/session.json
+/status.json
+/captcha.png
+/*.ovpn
+/profiles/
