@@ -21,6 +21,7 @@ import (
 )
 
 const Help = `Background management:
+  tinyrill                                (open the management page)
   tinyrill manager start|stop|status|serve|ui [--manager-dir PATH]
   tinyrill manager import --config customer.yaml [--auto-connect]
   tinyrill manager config-check [--manager-dir PATH]
@@ -42,7 +43,7 @@ their existing identity, secret references and state directories.
 
 func RunCLI(ctx context.Context, args []string, out, diagnostic io.Writer, version, commit string) (int, bool) {
 	if len(args) == 0 {
-		return 0, false
+		args = []string{"manager", "ui"}
 	}
 	command := args[0]
 	switch command {
@@ -91,6 +92,12 @@ func RunCLI(ctx context.Context, args []string, out, diagnostic io.Writer, versi
 	if err != nil {
 		return fail(err)
 	}
+	if command == "manager" && action == "ui" {
+		if err := openManagerPage(ctx, dir); err != nil {
+			return fail(err)
+		}
+		return 0, true
+	}
 	if command == "manager" && action == "serve" {
 		if err := Serve(ctx, dir); err != nil {
 			return fail(err)
@@ -132,7 +139,7 @@ func RunCLI(ctx context.Context, args []string, out, diagnostic io.Writer, versi
 		return fail(errors.New("tray expects start or run"))
 	}
 	var client *Client
-	if command == "manager" && (action == "start" || action == "ui" || action == "import") || command == "connection" && action == "add" {
+	if command == "manager" && (action == "start" || action == "import") || command == "connection" && action == "add" {
 		client, err = EnsureRunning(ctx, dir)
 	} else {
 		client, err = Connect(dir)
@@ -170,11 +177,6 @@ func RunCLI(ctx context.Context, args []string, out, diagnostic io.Writer, versi
 				return fail(err)
 			}
 			fmt.Fprintln(out, "Background manager is stopping.")
-			return 0, true
-		case "ui":
-			if err := OpenBrowser(client.PageURL("")); err != nil {
-				return fail(err)
-			}
 			return 0, true
 		case "import":
 		default:

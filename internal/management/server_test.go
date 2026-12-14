@@ -15,7 +15,8 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-func TestManagerServerLifecycleAndEmbeddedPage(t *testing.T) {
+func startTestManagerServer(t *testing.T) (string, *Client) {
+	t.Helper()
 	dir := t.TempDir()
 	config := configs.DefaultManager()
 	config.Groups[0].Listen = configs.Listen{}
@@ -56,7 +57,13 @@ func TestManagerServerLifecycleAndEmbeddedPage(t *testing.T) {
 		client = candidate
 		return true
 	})
-	defer client.Close()
+	t.Cleanup(client.Close)
+	return dir, client
+}
+
+func TestManagerServerLifecycleAndEmbeddedPage(t *testing.T) {
+	dir, client := startTestManagerServer(t)
+	ctx := t.Context()
 	for _, path := range []string{"/", "/app.js", "/style.css", "/logo.svg", "/logo-light.svg", "/favicon.ico"} {
 		response, err := client.http.Get("http://" + client.Endpoint.Address + path)
 		if err != nil {

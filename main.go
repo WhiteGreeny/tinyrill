@@ -39,6 +39,7 @@ func main() {
 
 const usage = `tinyrill — customer VPN connections and group proxies
 
+  tinyrill                        Open the management page (and the Windows tray)
   tinyrill run --config customer.yaml [--resources summary|full|none]
                [--auth-debug] [--resource-debug] [--resource-debug-values]
   tinyrill auth-info --config customer.yaml
@@ -61,7 +62,7 @@ func runCLI(ctx context.Context, args []string, out, diagnostic io.Writer) int {
 	if code, handled := management.RunCLI(ctx, args, out, diagnostic, Version, Commit); handled {
 		return code
 	}
-	if len(args) == 0 || args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
+	if args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
 		fmt.Fprint(out, usage)
 		return 0
 	}

@@ -29,7 +29,7 @@ type Endpoint struct {
 	PID     int    `json:"pid"`
 }
 
-func Serve(ctx context.Context, dir string) error {
+func Serve(ctx context.Context, dir string) (err error) {
 	directory, err := state.Acquire(dir)
 	if err != nil {
 		return err
@@ -59,6 +59,16 @@ func Serve(ctx context.Context, dir string) error {
 	}
 	defer listener.Close()
 	endpoint := Endpoint{Address: listener.Addr().String(), Token: rand.Text(), PID: os.Getpid()}
+	trayDone, err := startManagerTray(m, endpoint)
+	if err != nil {
+		return err
+	}
+	if trayDone != nil {
+		defer func() {
+			m.cancel()
+			err = errors.Join(err, <-trayDone)
+		}()
+	}
 	data, _ := json.Marshal(endpoint)
 	endpointPath := filepath.Join(dir, "endpoint.json")
 	if err := securefile.Write(endpointPath, data); err != nil {

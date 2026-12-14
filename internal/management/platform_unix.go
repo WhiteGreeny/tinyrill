@@ -30,6 +30,8 @@ func OpenBrowser(address string) error {
 
 func LaunchDesktop(context.Context, []string) (bool, int) { return false, 0 }
 
+func startManagerTray(*Manager, Endpoint) (<-chan error, error) { return nil, nil }
+
 func systemdArgument(value string) string {
 	value = strings.NewReplacer("\\", "\\\\", "\"", "\\\"", "%", "%%", "$", "$$").Replace(value)
 	return "\"" + value + "\""

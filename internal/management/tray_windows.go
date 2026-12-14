@@ -8,16 +8,12 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"net/http"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
 	"syscall"
-	"time"
 	"unsafe"
 
-	"github.com/mythologyli/zju-connect/internal/state"
 	"golang.org/x/sys/windows"
 )
 
@@ -30,7 +26,6 @@ var (
 
 const (
 	trayCallback = 0x8001
-	trayUpdate   = 0x8002
 	trayOpen     = 0x8003
 	trayNotice   = 0x8004
 	// NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP (version 4 needs the latter).
@@ -90,24 +85,7 @@ func StartTray(ctx context.Context, dir string) error {
 		return err
 	}
 	client.Close()
-	if err := launchDetached(dir, "tray", "run", "--manager-dir", dir); err != nil {
-		return err
-	}
-	timer, ticker := time.NewTimer(10*time.Second), time.NewTicker(150*time.Millisecond)
-	defer timer.Stop()
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-timer.C:
-			return fmt.Errorf("tray did not become ready; inspect %s", filepath.Join(dir, "tray-start.log"))
-		case <-ticker.C:
-			if findTray(dir) != 0 {
-				return nil
-			}
-		}
-	}
+	return nil
 }
 
 func setTrayText(destination []uint16, text string) {
@@ -120,25 +98,33 @@ func setTrayText(destination []uint16, text string) {
 }
 
 func RunTray(ctx context.Context, dir string) error {
+	return Serve(ctx, dir)
+}
+
+func startManagerTray(m *Manager, endpoint Endpoint) (<-chan error, error) {
+	ready := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		err := runManagerTray(m, endpoint, ready)
+		m.cancel()
+		done <- err
+	}()
+	select {
+	case <-ready:
+		return done, nil
+	case err := <-done:
+		return nil, err
+	}
+}
+
+func runManagerTray(m *Manager, endpoint Endpoint, ready chan<- struct{}) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	trayKernel32.NewProc("FreeConsole").Call()
-	lock, err := state.Acquire(filepath.Join(dir, "tray"))
-	if err != nil {
-		return err
-	}
-	defer lock.Close()
-	client, err := EnsureRunning(ctx, dir)
-	if err != nil {
-		return err
-	}
-	client.Close()
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	restoreDPI := setTrayDPIAwareness()
+	defer restoreDPI()
 	var mu sync.Mutex
-	var snapshot Snapshot
-	var latestError string
 	var actionNotice string
+	var actions sync.WaitGroup
 	var hwnd uintptr
 	var icon trayIcon
 	module, _, _ := trayKernel32.NewProc("GetModuleHandleW").Call(0)
@@ -152,40 +138,22 @@ func RunTray(ctx context.Context, dir string) error {
 		mu.Unlock()
 		trayPostMessage.Call(hwnd, trayNotice, 0, 0)
 	}
-	openPage := func(connection string) {
-		go func() {
-			client, err := EnsureRunning(ctx, dir)
-			if err != nil {
-				reportAction(safeError(err))
-				return
-			}
-			defer client.Close()
-			if err := OpenBrowser(client.PageURL(connection)); err != nil {
+	runAction := func(fn func() error) {
+		actions.Go(func() {
+			if err := fn(); err != nil {
 				reportAction(safeError(err))
 			}
-		}()
+		})
 	}
-	action := func(path string, body any) {
-		go func() {
-			client, err := Connect(dir)
-			if err != nil {
-				reportAction(safeError(err))
-				return
-			}
-			defer client.Close()
-			if err := client.Call(ctx, http.MethodPost, path, body, nil); err != nil {
-				reportAction(safeError(err))
-			}
-		}()
+	openPage := func(connection string) {
+		runAction(func() error { return OpenBrowser(endpoint.PageURL(connection)) })
 	}
 	appendMenu := func(menu, flags, id uintptr, label string) {
 		text, _ := windows.UTF16PtrFromString(strings.ReplaceAll(label, "&", "&&"))
 		trayUser32.NewProc("AppendMenuW").Call(menu, flags, id, uintptr(unsafe.Pointer(text)))
 	}
 	showMenu := func() {
-		mu.Lock()
-		current, statusError := snapshot, latestError
-		mu.Unlock()
+		current := m.snapshot()
 		menu, _, _ := trayUser32.NewProc("CreatePopupMenu").Call()
 		if menu == 0 {
 			return
@@ -200,124 +168,124 @@ func RunTray(ctx context.Context, dir string) error {
 			commands[id] = fn
 		}
 		add(menu, "打开管理界面", func() { openPage("") })
-		if statusError != "" {
-			appendMenu(menu, 2, 0, "管理器暂时不可用")
+		addAction := func(menu uintptr, label string, fn func() error) {
+			add(menu, label, func() { runAction(fn) })
 		}
-		for _, group := range current.Groups {
-			g := group
+		for _, g := range current.Groups {
 			sub, _, _ := trayUser32.NewProc("CreatePopupMenu").Call()
 			appendMenu(sub, 2, 0, "SOCKS5: "+emptyAddress(g.Config.Listen.SOCKS5))
 			appendMenu(sub, 2, 0, "HTTP: "+emptyAddress(g.Config.Listen.HTTP))
 			appendMenu(sub, 2, 0, "成员: "+strings.Join(g.Config.Members, ", "))
-			add(sub, "启动组入口", func() { action("/api/group-action", map[string]string{"id": g.Config.ID, "action": "start"}) })
-			add(sub, "停止组入口", func() { action("/api/group-action", map[string]string{"id": g.Config.ID, "action": "stop"}) })
+			addAction(sub, "启动组入口", func() error { return m.groupAction(g.Config.ID, "start") })
+			addAction(sub, "停止组入口", func() error { return m.groupAction(g.Config.ID, "stop") })
 			appendMenu(menu, 0x10, sub, "组 "+g.Config.ID+" · "+trayState(g.State))
 		}
-		appendMenu(menu, 0x800, 0, "")
-		for _, connection := range current.Connections {
-			c := connection
+		if len(current.Connections) > 0 {
+			appendMenu(menu, 0x800, 0, "")
+		}
+		for _, c := range current.Connections {
 			sub, _, _ := trayUser32.NewProc("CreatePopupMenu").Call()
-			add(sub, "启动连接", func() { action("/api/connection-action", map[string]string{"id": c.Config.ID, "action": "start"}) })
-			add(sub, "停止连接", func() { action("/api/connection-action", map[string]string{"id": c.Config.ID, "action": "stop"}) })
-			add(sub, "重新连接", func() { action("/api/connection-action", map[string]string{"id": c.Config.ID, "action": "restart"}) })
+			addAction(sub, "启动连接", func() error { return m.connectionAction(c.Config.ID, "start", nil) })
+			addAction(sub, "停止连接", func() error { return m.connectionAction(c.Config.ID, "stop", nil) })
+			addAction(sub, "重新连接", func() error { return m.connectionAction(c.Config.ID, "restart", nil) })
 			add(sub, "认证与详情", func() { openPage(c.Config.ID) })
 			appendMenu(menu, 0x10, sub, c.Config.ID+" · "+trayState(c.Status.State))
 		}
 		appendMenu(menu, 0x800, 0, "")
-		if status, err := AutoStart(ctx, dir, "status"); err == nil {
+		if status, err := AutoStart(m.ctx, m.dir, "status"); err == nil {
 			label, startupAction := "启用登录自动启动", "enable"
 			if status["enabled"] == true {
 				label, startupAction = "关闭登录自动启动", "disable"
 			}
-			add(menu, label, func() {
-				go func() {
-					if _, err := AutoStart(ctx, dir, startupAction); err != nil {
-						reportAction(safeError(err))
-					} else {
-						reportAction("已" + label + "。")
-					}
-				}()
+			addAction(menu, label, func() error {
+				_, err := AutoStart(m.ctx, m.dir, startupAction)
+				if err == nil {
+					reportAction("已" + label + "。")
+				}
+				return err
 			})
 		}
-		add(menu, "停止全部连接（保留组入口）", func() { action("/api/connection-action", map[string]string{"id": "all", "action": "stop"}) })
-		add(menu, "停止后台管理（断开全部连接）", func() { action("/api/stop", struct{}{}) })
-		add(menu, "退出托盘（保持后台连接）", func() { trayPostMessage.Call(hwnd, 0x10, 0, 0) })
-		var point trayPoint
-		trayUser32.NewProc("GetCursorPos").Call(uintptr(unsafe.Pointer(&point)))
-		trayUser32.NewProc("SetForegroundWindow").Call(hwnd)
-		selected, _, _ := trayUser32.NewProc("TrackPopupMenu").Call(menu, 0x182, uintptr(point.X), uintptr(point.Y), 0, hwnd, 0)
-		trayPostMessage.Call(hwnd, 0, 0, 0)
-		if fn := commands[selected]; fn != nil {
+		addAction(menu, "停止全部连接（保留组入口）", func() error { return m.connectionAction("all", "stop", nil) })
+		add(menu, "退出 tinyrill（断开全部连接）", m.cancel)
+		selected := trackTrayMenu(hwnd, menu, icon.ID)
+		if fn := commands[selected]; fn != nil && m.ctx.Err() == nil {
 			fn()
 		}
-		notify.Call(3, uintptr(unsafe.Pointer(&icon)))
-	}
-	updateIcon := func() {
-		mu.Lock()
-		current, statusError := snapshot, latestError
-		mu.Unlock()
-		summary := "stopped"
-		tip := "tinyrill · 管理器暂时不可用"
-		var newlyWaiting string
-		if statusError == "" {
-			ready, waiting := 0, 0
-			pending := make(map[string]bool)
-			for _, c := range current.Connections {
-				if c.Status.State == "ready" {
-					ready++
-				}
-				if c.PendingAuth || c.Status.State == "waiting_auth" {
-					waiting++
-				}
-				if c.PendingAuth {
-					pending[c.Config.ID] = true
-					if !seenAuth[c.Config.ID] {
-						newlyWaiting = c.Config.ID
-					}
-				}
-			}
-			seenAuth = pending
-			summary = current.SummaryState
-			if summary == "" {
-				summary = current.summaryState() // An already running manager can predate summary_state.
-			}
-			label := trayState(summary)
-			if summary == "stopped" {
-				label = "暂无活动连接"
-			}
-			tip = fmt.Sprintf("tinyrill · %s · %d/%d 个连接就绪 · %d 个等待认证", label, ready, len(current.Connections), waiting)
+		if m.ctx.Err() == nil {
+			notify.Call(3, uintptr(unsafe.Pointer(&icon))) // NIM_SETFOCUS
 		}
-		icon.Icon = artwork.icon(summary)
-		setTrayText(icon.Tip[:], tip)
+	}
+	var added, version4 bool
+	updateIcon := func() {
+		current := m.snapshot()
+		ready, waiting := 0, 0
+		pending := make(map[string]bool)
+		var newlyWaiting string
+		for _, c := range current.Connections {
+			if c.Status.State == "ready" {
+				ready++
+			}
+			if c.PendingAuth || c.Status.State == "waiting_auth" {
+				waiting++
+			}
+			if c.PendingAuth {
+				pending[c.Config.ID] = true
+				if !seenAuth[c.Config.ID] {
+					newlyWaiting = c.Config.ID
+				}
+			}
+		}
+		label := trayState(current.SummaryState)
+		if current.SummaryState == "stopped" {
+			label = "暂无活动连接"
+		}
+		icon.Icon = artwork.icon(current.SummaryState)
+		setTrayText(icon.Tip[:], fmt.Sprintf("tinyrill · %s · %d/%d 个连接就绪 · %d 个等待认证", label, ready, len(current.Connections), waiting))
 		icon.Flags = trayIconFlags
+		if !added {
+			// Explorer can start after a login item or restart while the manager runs.
+			result, _, _ := notify.Call(0, uintptr(unsafe.Pointer(&icon))) // NIM_ADD
+			if result == 0 {
+				return
+			}
+			added = true
+			icon.Version = 4
+			result, _, _ = notify.Call(4, uintptr(unsafe.Pointer(&icon))) // NIM_SETVERSION
+			version4 = result != 0
+		}
 		if newlyWaiting != "" {
 			icon.Flags |= 0x10
 			setTrayText(icon.Title[:], "tinyrill 需要认证")
 			setTrayText(icon.Info[:], "连接 "+newlyWaiting+" 等待认证，请打开管理界面完成操作。")
 			icon.InfoFlags = 1 | 0x80
 		}
-		notify.Call(1, uintptr(unsafe.Pointer(&icon)))
+		result, _, _ := notify.Call(1, uintptr(unsafe.Pointer(&icon))) // NIM_MODIFY
+		added = result != 0
+		if added {
+			seenAuth = pending
+		}
 	}
 	messageName, _ := windows.UTF16PtrFromString("TaskbarCreated")
 	taskbarMessage, _, _ := trayUser32.NewProc("RegisterWindowMessageW").Call(uintptr(unsafe.Pointer(messageName)))
-	addIcon := func() bool {
-		icon.Flags = trayIconFlags
-		result, _, _ := notify.Call(0, uintptr(unsafe.Pointer(&icon)))
-		icon.Version = 4
-		notify.Call(4, uintptr(unsafe.Pointer(&icon)))
-		return result != 0
-	}
 	proc := syscall.NewCallback(func(window uintptr, message uint32, wparam, lparam uintptr) uintptr {
 		switch message {
 		case trayCallback:
 			switch uint16(lparam) {
-			case 0x7b, 0x205:
+			case 0x7b: // WM_CONTEXTMENU (including keyboard invocation)
 				showMenu()
-			case 0x400, 0x401, 0x405, 0x202:
+			case 0x400, 0x401, 0x405: // NIN_SELECT, NIN_KEYSELECT, NIN_BALLOONUSERCLICK
 				openPage("")
+			case 0x205: // WM_RBUTTONUP on legacy shells
+				if !version4 {
+					showMenu()
+				}
+			case 0x202: // WM_LBUTTONUP on legacy shells
+				if !version4 {
+					openPage("")
+				}
 			}
 			return 0
-		case trayUpdate:
+		case 0x113: // WM_TIMER
 			updateIcon()
 			return 0
 		case trayOpen:
@@ -333,12 +301,9 @@ func RunTray(ctx context.Context, dir string) error {
 			icon.InfoFlags = 1
 			notify.Call(1, uintptr(unsafe.Pointer(&icon)))
 			return 0
-		case 0x10:
-			trayUser32.NewProc("DestroyWindow").Call(window)
-			return 0
-		case 0x2:
-			cancel()
-			trayUser32.NewProc("PostQuitMessage").Call(0)
+		case 0x10: // WM_CLOSE
+			m.cancel()
+			trayUser32.NewProc("EndMenu").Call()
 			return 0
 		case 0x1a, 0x7e, 0x2e0, 0x31a: // Settings, display, DPI or theme changed.
 			if icon.Window != 0 {
@@ -349,64 +314,50 @@ func RunTray(ctx context.Context, dir string) error {
 		}
 		if taskbarMessage != 0 && uintptr(message) == taskbarMessage {
 			artwork.readSettings()
-			addIcon()
+			added = false
 			updateIcon()
 			return 0
 		}
 		result, _, _ := trayUser32.NewProc("DefWindowProcW").Call(window, uintptr(message), wparam, lparam)
 		return result
 	})
-	name, _ := windows.UTF16PtrFromString(trayClassName(dir))
+	name, _ := windows.UTF16PtrFromString(trayClassName(m.dir))
 	class := trayWindowClass{Size: uint32(unsafe.Sizeof(trayWindowClass{})), Proc: proc, Instance: module, Name: name}
 	registered, _, _ := trayUser32.NewProc("RegisterClassExW").Call(uintptr(unsafe.Pointer(&class)))
 	if registered == 0 {
 		return errors.New("cannot register the tray window")
 	}
 	defer trayUser32.NewProc("UnregisterClassW").Call(uintptr(unsafe.Pointer(name)), module)
-	hwnd, _, _ = trayUser32.NewProc("CreateWindowExW").Call(0, uintptr(unsafe.Pointer(name)), uintptr(unsafe.Pointer(name)), 0, 0, 0, 0, 0, 0, 0, module, 0)
+	const toolWindow, popup = 0x80, 0x80000000 // WS_EX_TOOLWINDOW, WS_POPUP
+	hwnd, _, _ = trayUser32.NewProc("CreateWindowExW").Call(toolWindow, uintptr(unsafe.Pointer(name)), uintptr(unsafe.Pointer(name)), popup, 0, 0, 1, 1, 0, 0, module, 0)
 	if hwnd == 0 {
 		return errors.New("cannot create the tray window")
 	}
-	artwork.readSettings()
-	icon = trayIcon{Size: uint32(unsafe.Sizeof(trayIcon{})), Window: hwnd, ID: 1, Callback: trayCallback, Icon: artwork.icon("stopped")}
-	setTrayText(icon.Tip[:], "tinyrill · 后台连接管理")
-	if !addIcon() {
-		trayUser32.NewProc("DestroyWindow").Call(hwnd)
-		return errors.New("cannot add the notification icon")
+	defer trayUser32.NewProc("DestroyWindow").Call(hwnd)
+	timer, _, err := trayUser32.NewProc("SetTimer").Call(hwnd, 1, 2000, 0)
+	if timer == 0 {
+		return fmt.Errorf("cannot start the tray refresh timer: %w", err)
 	}
+	defer trayUser32.NewProc("KillTimer").Call(hwnd, timer)
+	artwork.readSettings()
+	icon = trayIcon{Size: uint32(unsafe.Sizeof(trayIcon{})), Window: hwnd, ID: 1, Callback: trayCallback}
+	updateIcon()
 	defer notify.Call(2, uintptr(unsafe.Pointer(&icon)))
-	go func() { <-ctx.Done(); trayPostMessage.Call(hwnd, 0x10, 0, 0) }()
-	go func() {
-		ticker := time.NewTicker(2 * time.Second)
-		defer ticker.Stop()
-		for {
-			client, err := Connect(dir)
-			var current Snapshot
-			if err == nil {
-				probe, stop := context.WithTimeout(ctx, 2*time.Second)
-				current, err = client.Snapshot(probe)
-				stop()
-				client.Close()
-			}
-			mu.Lock()
-			latestError = safeError(err)
-			if err == nil {
-				snapshot = current
-			}
-			mu.Unlock()
-			if ctx.Err() != nil {
-				return
-			}
-			trayPostMessage.Call(hwnd, trayUpdate, 0, 0)
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-			}
+	woken := make(chan struct{})
+	stopWake := context.AfterFunc(m.ctx, func() {
+		trayPostMessage.Call(hwnd, 0x1f, 0, 0) // WM_CANCELMODE dismisses an open menu.
+		trayPostMessage.Call(hwnd, 0x10, 0, 0) // WM_CLOSE wakes GetMessage.
+		close(woken)
+	})
+	defer func() {
+		if !stopWake() {
+			<-woken
 		}
+		actions.Wait()
 	}()
+	close(ready)
 	var message trayMessage
-	for {
+	for m.ctx.Err() == nil {
 		result, _, _ := trayUser32.NewProc("GetMessageW").Call(uintptr(unsafe.Pointer(&message)), 0, 0, 0)
 		if int32(result) == -1 {
 			return errors.New("tray message loop failed")
@@ -417,6 +368,7 @@ func RunTray(ctx context.Context, dir string) error {
 		trayUser32.NewProc("TranslateMessage").Call(uintptr(unsafe.Pointer(&message)))
 		trayUser32.NewProc("DispatchMessageW").Call(uintptr(unsafe.Pointer(&message)))
 	}
+	return nil
 }
 
 func emptyAddress(address string) string {

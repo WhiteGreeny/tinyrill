@@ -647,7 +647,7 @@ async function handleAction(control) {
       await copyText(logsText(records.slice().sort((a,b) => b.sequence - a.sequence))); break;
     }
     case 'stop-manager':
-      confirmAction('停止后台管理', '停止后台管理将关闭所有组入口和连接，当前代理流量会立即中断。确定继续吗？', '确认停止', async () => {
+      confirmAction('停止后台管理', '所有组入口将关闭，全部连接将断开，Windows 托盘也会退出。确定继续吗？', '确认停止', async () => {
         await api('stop', {});
         stopRequested = true; managerState = 'stopping'; syncControls();
         $('daemonText').textContent = '正在停止'; $('daemonDot').className = 'status-dot dot-connecting';

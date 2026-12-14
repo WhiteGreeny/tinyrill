@@ -28,7 +28,7 @@ func OpenBrowser(address string) error {
 }
 
 // A console executable opened by Explorer owns a console with no shell in it.
-// Keep terminal invocations unchanged while making a double-click useful.
+// Detach that console and present startup errors to the desktop user.
 func LaunchDesktop(ctx context.Context, args []string) (bool, int) {
 	if len(args) != 0 {
 		return false, 0
@@ -41,7 +41,7 @@ func LaunchDesktop(ctx context.Context, args []string) (bool, int) {
 	windows.NewLazySystemDLL("kernel32.dll").NewProc("FreeConsole").Call()
 	dir, err := DefaultDirectory()
 	if err == nil {
-		err = StartTray(ctx, dir)
+		err = openManagerPage(ctx, dir)
 	}
 	if err != nil {
 		message, _ := windows.UTF16PtrFromString(safeError(err))
@@ -78,7 +78,7 @@ func AutoStart(_ context.Context, dir, action string) (map[string]any, error) {
 		if err != nil {
 			return nil, err
 		}
-		args := []string{executable, "tray", "start", "--manager-dir", dir}
+		args := []string{executable, "manager", "start", "--manager-dir", dir}
 		for i := range args {
 			args[i] = syscall.EscapeArg(args[i])
 		}

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/mythologyli/zju-connect/internal/securefile"
+	"github.com/mythologyli/zju-connect/internal/state"
 )
 
 type Client struct {
@@ -97,63 +98,61 @@ func (c *Client) Snapshot(ctx context.Context) (Snapshot, error) {
 }
 
 func EnsureRunning(ctx context.Context, dir string) (*Client, error) {
-	if client, err := Connect(dir); err == nil {
-		probe, cancel := context.WithTimeout(ctx, 2*time.Second)
-		_, err = client.Snapshot(probe)
-		cancel()
-		if err == nil {
-			return client, nil
-		}
-		client.Close()
-	}
-	if err := securefile.MakeDir(dir); err != nil {
-		return nil, err
-	}
-	if err := launchDetached(dir, "manager", "serve", "--manager-dir", dir); err != nil {
-		return nil, err
-	}
 	timer := time.NewTimer(15 * time.Second)
 	defer timer.Stop()
 	ticker := time.NewTicker(150 * time.Millisecond)
 	defer ticker.Stop()
+	launched := false
 	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if client, err := Connect(dir); err == nil {
+			probe, cancel := context.WithTimeout(ctx, 2*time.Second)
+			_, err = client.Snapshot(probe)
+			cancel()
+			if err == nil {
+				return client, nil
+			}
+			client.Close()
+		}
+		if !launched {
+			// The previous manager may have closed its HTTP endpoint while
+			// its connections and listeners are still being released.
+			lock, err := state.Acquire(dir)
+			if err == nil {
+				if err := lock.Close(); err != nil {
+					return nil, err
+				}
+				if err := launchManager(dir); err != nil {
+					return nil, err
+				}
+				launched = true
+			} else if !errors.Is(err, state.ErrLocked) {
+				return nil, err
+			}
+		}
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		case <-timer.C:
 			return nil, fmt.Errorf("manager did not become ready; inspect %s", filepath.Join(dir, "manager-start.log"))
 		case <-ticker.C:
-			if client, err := Connect(dir); err == nil {
-				probe, cancel := context.WithTimeout(ctx, time.Second)
-				_, err = client.Snapshot(probe)
-				cancel()
-				if err == nil {
-					return client, nil
-				}
-				client.Close()
-			}
 		}
 	}
 }
 
-func launchDetached(dir string, args ...string) error {
+func launchManager(dir string) error {
 	executable, err := os.Executable()
 	if err != nil {
 		return err
 	}
-	if err := securefile.MakeDir(dir); err != nil {
-		return err
-	}
-	name := "manager-start.log"
-	if len(args) > 0 && args[0] == "tray" {
-		name = "tray-start.log"
-	}
-	file, err := securefile.Create(filepath.Join(dir, name))
+	file, err := securefile.Create(filepath.Join(dir, "manager-start.log"))
 	if err != nil {
 		return err
 	}
 	defer file.Close()
-	cmd := exec.Command(executable, args...)
+	cmd := exec.Command(executable, "manager", "serve", "--manager-dir", dir)
 	backgroundProcess(cmd)
 	cmd.Stdout, cmd.Stderr = file, file
 	if err := cmd.Start(); err != nil {
@@ -163,10 +162,19 @@ func launchDetached(dir string, args ...string) error {
 	return nil
 }
 
-func (c *Client) PageURL(connection string) string {
-	fragment := url.Values{"token": {c.Endpoint.Token}}
+func openManagerPage(ctx context.Context, dir string) error {
+	client, err := EnsureRunning(ctx, dir)
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+	return OpenBrowser(client.Endpoint.PageURL(""))
+}
+
+func (e Endpoint) PageURL(connection string) string {
+	fragment := url.Values{"token": {e.Token}}
 	if connection != "" {
 		fragment.Set("connection", connection)
 	}
-	return "http://" + c.Endpoint.Address + "/#" + fragment.Encode()
+	return "http://" + e.Address + "/#" + fragment.Encode()
 }
