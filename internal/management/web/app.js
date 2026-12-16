@@ -102,6 +102,10 @@ function renderConnections() {
       <div class="conn-primary">
         <div class="conn-name-line"><span class="conn-name mono">${escapeHTML(id)}</span><span class="proto-tag">${escapeHTML(protocol)}</span></div>
         <button type="button" class="path-copy mono" data-action="copy" data-copy="${escapeHTML(config.config)}" title="点击复制路径"><span>${escapeHTML(config.config)}</span>${icons.copy}</button>
+        <div class="connection-tools">
+          ${button('connection-resources', '授权资源', {id, resource, className:'group-link'})}
+          ${button('connection-settings', '运行设置', {id, resource, className:'group-link'})}
+        </div>
         ${connection.error ? `<p class="connection-error">${escapeHTML(connection.error)}</p>` : ''}
         ${connection.manually_stopped && config.auto_connect ? '<p class="connection-note">已手动停止，自动连接暂停；启动此连接可恢复。</p>' : ''}
       </div>
@@ -178,8 +182,13 @@ async function refresh(force = false) {
       showNotice();
       renderSnapshot();
       if (modal?.type === 'auth') await updateAuth(modal);
+      if (modal?.type === 'resources') updateResources(modal);
     } catch (error) {
       managerState = 'offline';
+      if (modal?.type === 'resources') {
+        modal.rows = []; modal.updated = ''; modal.message = '后台不可用，暂时无法读取授权资源。';
+        renderResources(modal);
+      }
       $('daemonText').textContent = stopRequested ? '停止请求已接受' : '后台不可用';
       $('daemonText').parentElement.title = $('daemonText').textContent;
       $('daemonDot').className = 'status-dot dot-stopped';
@@ -255,6 +264,7 @@ function modalError(context, message = '') {
 function syncModal(context) {
   if (modal !== context) return;
   $('modalFields').disabled = !!context.busy;
+  if (context.restartButton) context.restartButton.disabled = !!context.busy;
   context.form.setAttribute('aria-busy', String(!!context.busy));
   context.form.querySelectorAll('[data-close-modal]').forEach(control => { control.disabled = !!context.busy; });
   $('modalSubmit').disabled = !!context.busy || (context.type === 'auth' && !context.challenge);
@@ -300,6 +310,142 @@ function confirmAction(title, message, submitLabel, action) {
   openModal({type:'confirm', title, body:`<p class="text-secondary">${content}</p>`, submitLabel, submit:action});
   $('modalSubmit').className = 'btn btn-danger-solid';
 }
+const resourceModes = {full:'完整列表', summary:'摘要（最多 20 条）', none:'不展示'};
+const debugLabels = {
+  debug:'详细调试日志', auth:'认证诊断报告', resource:'资源字段结构报告', resource_values:'资源原始数据'
+};
+
+async function editSettings(id) {
+  const view = await api('settings?id=' + encodeURIComponent(id));
+  if (modal) return;
+  const settings = view.settings;
+  const active = view.active;
+  const openVPN = view.protocol === 'openvpn';
+  const switches = Object.entries(debugLabels).filter(([key]) => !openVPN || !key.startsWith('resource'));
+  const enabled = active && switches.filter(([key]) => active[key]).map(([, label]) => label);
+  const current = active ? [openVPN ? 'OpenVPN' : resourceModes[active.resources], ...enabled].join(' · ') : '连接未运行';
+  const reports = view.reports.map(report => {
+    const status = report.error ? '无法读取文件信息' : report.modified ? '更新于 ' + new Date(report.modified).toLocaleString() : '未生成';
+    return '<div class="report-item"><span class="field-help">' + status + '</span>' +
+      '<button type="button" class="path-copy mono" data-action="copy" title="复制路径" data-copy="' +
+      escapeHTML(report.path) + '">' + escapeHTML(report.path) + icons.copy + '</button></div>';
+  }).join('');
+  const context = openModal({
+    type:'settings', title:'运行设置 · ' + id,
+    body: '<p class="field-help">当前运行情况　' + escapeHTML(current) + '</p>' +
+      (openVPN ? '' : field('配置文件中的资源展示方式', '<select class="field-select" name="resources"></select>')) +
+      '<div class="run-switches">' + switches.map(([key, label]) => check(key, label, settings[key])).join('') + '</div>' +
+      (openVPN ? '' : '<p class="field-help">保存原始数据会同时生成字段结构报告。原始数据可能含内网地址和鉴权信息，请勿分享。启用后每次连接都会保存，直到关闭。</p>') +
+      '<p class="field-help">设置将在下次启动时生效。重新连接会中断此连接上的业务。</p>' +
+      '<details class="reports"><summary>本地诊断文件（含以前生成的文件）</summary>' + reports + '</details>',
+    submit: async (ctx, restart) => {
+      const fields = ctx.form.elements;
+      const next = openVPN ? {} : {resources:fields.resources.value};
+      for (const [key] of switches) next[key] = fields[key].checked;
+      if (next.resource_values && !settings.resource_values && !confirm('确定持续保存可能含有鉴权信息的资源原始数据吗？')) return false;
+      const saved = await command('connection:' + id, 'settings', {id, revision:view.revision, settings:next, restart});
+      if (!saved?.saved) throw Error('当前连接正在处理其他操作，请稍后保存。');
+      toast(restart ? '已保存设置并请求重新连接' : '已保存设置，下次启动时生效');
+    }
+  });
+  if (!openVPN) setOptions(context.form.elements.resources, Object.entries(resourceModes), settings.resources);
+  const restart = node('button', active ? '保存并重新连接' : '保存并启动', 'btn btn-primary');
+  restart.type = 'button';
+  restart.addEventListener('click', () => submitModal(context, true));
+  $('modalSubmit').className = 'btn btn-outline';
+  $('modalSubmit').after(restart);
+  context.restartButton = restart;
+}
+
+function openResources(id) {
+  const ctx = openModal({
+    type:'resources', id, title:'授权资源 · ' + id, submitLabel:'关闭', submit:() => true,
+    body: '<div class="resource-filters">' +
+      field('搜索资源', input('query', '', 'type="search" autofocus placeholder="名称、描述、域名或 IP"')) +
+      field('协议', '<select class="field-select" name="protocol"><option value="">全部</option></select>') +
+      field('端口', input('port', '', 'type="number" min="0" max="65535" placeholder="全部"')) + '</div>' +
+      '<p id="resourceInfo" class="field-help" role="status">正在读取授权资源…</p>' +
+      '<div id="resourceTable" class="resource-table"></div><div class="resource-pages" id="resourcePages"></div>' +
+      '<p class="field-help">列表来自网关授权，实际可达性需另行确认。HTTP 和 SOCKS5 代理仅支持 TCP。</p>',
+    rows:[], updated:'', page:0
+  });
+  $('modalDialog').classList.add('resource-dialog');
+  ctx.form.querySelector('.modal-foot [data-close-modal]').hidden = true;
+  ctx.form.addEventListener('input', () => { ctx.page = 0; renderResources(ctx); });
+  ctx.form.addEventListener('keydown', event => { if (event.key === 'Enter' && event.target.tagName === 'INPUT') event.preventDefault(); });
+  updateResources(ctx);
+}
+
+async function updateResources(ctx) {
+  if (ctx.loading || modal !== ctx) return;
+  const connection = snapshot.connections.find(item => item.config.id === ctx.id);
+  let message = '';
+  if (connection?.status.state !== 'ready') message = '连接就绪后可查看授权资源。';
+  else if (connection.protocol === 'openvpn') message = 'OpenVPN 使用隧道转发 IPv4 TCP 流量，不提供应用授权列表。';
+  else if (connection.resource_mode === 'none') message = '已关闭资源展示。可在运行设置中修改并重新连接。';
+  ctx.loading = true;
+  try {
+    const data = message ? null : await api('resources?' + new URLSearchParams({id:ctx.id, since:ctx.updated}));
+    if (modal !== ctx || managerState !== 'running') return;
+    if (data?.updated && ctx.updated === data.updated) return;
+    ctx.message = message || (data?.updated ? '' : '正在等待资源列表…');
+    ctx.rows = data?.rows || [];
+    ctx.total = data?.total || 0;
+    ctx.updated = data?.updated || '';
+    ctx.page = 0;
+    const protocols = [...new Set(ctx.rows.map(row => row.protocol))].sort();
+    setOptions(ctx.form.elements.protocol, [['', '全部'], ...protocols.map(p => [p, p.toUpperCase()])]);
+    modalError(ctx);
+    renderResources(ctx);
+  } catch (error) {
+    if (modal === ctx) {
+      ctx.rows = []; ctx.updated = ''; ctx.message = '暂时无法读取资源。';
+      renderResources(ctx); modalError(ctx, error.message);
+    }
+  } finally { ctx.loading = false; }
+}
+
+const resourceFields = Object.entries({
+  name:'名称', description:'描述', note:'备注', group_name:'分组', group_description:'分组描述'
+});
+
+function renderResources(ctx) {
+  const fields = ctx.form.elements;
+  const query = fields.query.value.trim().toLowerCase(), protocol = fields.protocol.value;
+  const port = fields.port.valueAsNumber;
+  const rows = ctx.rows.filter(row =>
+    (!query || row.target.toLowerCase().includes(query) || resourceFields.some(([key]) => row[key]?.toLowerCase().includes(query))) &&
+    (!protocol || protocol === row.protocol) &&
+    (Number.isNaN(port) || (row.protocol !== 'icmp' && port >= row.port_min && port <= row.port_max)));
+  const size = 50, start = ctx.page * size;
+  const summary = ctx.total > ctx.rows.length ? ' · 仅在前 ' + ctx.rows.length + ' 条中筛选' : '';
+  $('resourceInfo').textContent = ctx.message || (ctx.updated ?
+    '共 ' + ctx.total + ' 条' + summary + ' · 匹配 ' + rows.length + ' 条 · 更新于 ' + new Date(ctx.updated).toLocaleString() : '正在读取资源…');
+  const table = $('resourceTable'), pages = $('resourcePages');
+  table.replaceChildren(); pages.replaceChildren();
+  if (!rows.length) return;
+  const body = rows.slice(start, start + size).map(row => {
+    const target = escapeHTML(row.target);
+    const ports = row.protocol === 'icmp' ? '—' : row.port_min === row.port_max ? row.port_min : row.port_min + '–' + row.port_max;
+    const details = resourceFields.filter(([key]) => row[key])
+      .map(([key, label]) => label + '　' + escapeHTML(row[key])).join('<br>') || '—';
+    return '<tr><td><button type="button" class="path-copy mono" title="复制目标地址" data-action="copy" data-copy="' +
+      target + '">' + target + icons.copy + '</button></td><td>' + escapeHTML(row.protocol.toUpperCase()) +
+      '</td><td class="mono">' + ports + '</td><td>' + details + '</td></tr>';
+  }).join('');
+  table.innerHTML = '<table><thead><tr><th>目标地址</th><th>协议</th><th>端口</th><th>资源说明</th></tr></thead><tbody>' + body + '</tbody></table>';
+  table.scrollTop = 0;
+  if (rows.length <= size) return;
+  function pageButton(label, delta, disabled) {
+    const control = node('button', label, 'btn btn-outline btn-sm');
+    control.type = 'button'; control.disabled = disabled;
+    control.onclick = () => { ctx.page += delta; renderResources(ctx); };
+    return control;
+  }
+  pages.append(pageButton('上一页', -1, start === 0), node('span', (ctx.page + 1) + ' / ' + Math.ceil(rows.length / size)),
+    pageButton('下一页', 1, start + size >= rows.length));
+}
+
 function registerConnection() {
   const context = openModal({
     type:'register', title:'登记客户连接', submitLabel:'登记连接',
@@ -624,6 +770,8 @@ async function handleAction(control) {
     case 'group-new': editGroup(); break;
     case 'group-edit': editGroup(id); break;
     case 'show-groups': switchView('groups'); break;
+    case 'connection-settings': await editSettings(id); break;
+    case 'connection-resources': openResources(id); break;
     case 'connection-start': await connectionAction(id, 'start'); break;
     case 'connection-stop': await connectionAction(id, 'stop'); break;
     case 'connection-restart': await connectionAction(id, 'restart'); break;

@@ -27,6 +27,7 @@ import (
 )
 
 type ConnectionView struct {
+	ResourceMode    string                    `json:"resource_mode,omitempty"`
 	Config          configs.ManagedConnection `json:"config"`
 	Protocol        string                    `json:"protocol"`
 	Status          instance.Status           `json:"status"`
@@ -172,6 +173,9 @@ func (m *Manager) snapshot() Snapshot {
 	result := Snapshot{SchemaVersion: 1, PID: os.Getpid(), Connections: []ConnectionView{}, Groups: []GroupView{}}
 	for _, c := range m.config.Connections {
 		view := m.connections[c.ID].view
+		if w := m.connections[c.ID].worker; w != nil && w.settings.Resources != nil {
+			view.ResourceMode = *w.settings.Resources
+		}
 		view.ManuallyStopped = m.manualStopped[c.ID]
 		view.PendingAuth = m.connections[c.ID].challenge != nil && !time.Now().After(m.connections[c.ID].challenge.Meta.Expires) && !m.connections[c.ID].submitted
 		result.Connections = append(result.Connections, view)

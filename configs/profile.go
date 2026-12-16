@@ -41,6 +41,8 @@ type Profile struct {
 	EasyConnect    EasyConnect      `yaml:"easyconnect"`
 	ATrust         ATrust           `yaml:"atrust"`
 	Debug          bool             `yaml:"debug"`
+	Resources      string           `yaml:"resources"`
+	Diagnostics    Diagnostics      `yaml:"diagnostics"`
 	Managed        bool             `yaml:"-" json:"-"`
 }
 
@@ -106,6 +108,7 @@ type ATrust struct {
 
 func profileDefaults() Profile {
 	return Profile{
+		Resources:   "full",
 		Auth:        Auth{Method: "password", Interactive: "auto", Timeout: "5m", CaptchaMode: "auto", CallbackListen: "127.0.0.1:0"},
 		Credentials: Credentials{Backend: "auto"},
 		Listen:      Listen{SOCKS5: "127.0.0.1:1080", HTTP: "127.0.0.1:1081"},
@@ -331,6 +334,9 @@ func validateNode(node *yaml.Node, schema reflect.Type, depth int, count *int) e
 var profileID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
 
 func (p *Profile) Validate() error {
+	if err := ValidateResources(p.Resources); err != nil {
+		return err
+	}
 	if p.SchemaVersion != 1 {
 		return errors.New("schema_version must be 1")
 	}

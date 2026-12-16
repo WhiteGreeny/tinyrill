@@ -61,6 +61,32 @@ func startTestManagerServer(t *testing.T) (string, *Client) {
 	return dir, client
 }
 
+func TestManagedSettingsAPI(t *testing.T) {
+	dir, client := startTestManagerServer(t)
+	ctx := t.Context()
+	path := customerFile(t, dir, "local")
+	if err := client.Call(ctx, http.MethodPost, "/api/connections", AddConnection{Config: path}, nil); err != nil {
+		t.Fatal(err)
+	}
+	var view settingsView
+	if err := client.Call(ctx, http.MethodGet, "/api/settings?id=local", nil, &view); err != nil {
+		t.Fatal(err)
+	}
+	if view.Active != nil || view.Settings.Resources == nil || *view.Settings.Resources != "full" || len(view.Reports) != 3 {
+		t.Fatal("unexpected settings for stopped connection")
+	}
+	*view.Settings.Resources = "none"
+	*view.Settings.Auth = true
+	req := settingsRequest{ID: "local", Revision: view.Revision, Settings: view.Settings}
+	if err := client.Call(ctx, http.MethodPost, "/api/settings", req, nil); err != nil {
+		t.Fatal(err)
+	}
+	p, err := configs.LoadManagedProfile(path)
+	if err != nil || p.Resources != "none" || !p.Diagnostics.Auth {
+		t.Fatalf("customer settings not saved: %v", err)
+	}
+}
+
 func TestManagerServerLifecycleAndEmbeddedPage(t *testing.T) {
 	dir, client := startTestManagerServer(t)
 	ctx := t.Context()

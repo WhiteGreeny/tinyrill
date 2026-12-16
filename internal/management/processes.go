@@ -20,6 +20,9 @@ import (
 )
 
 type workerProcess struct {
+	settings       configs.RunOverrides
+	overrides      configs.RunOverrides
+	resources      resourceList
 	cmd            *exec.Cmd
 	stdin          io.WriteCloser
 	commands       *lockedEncoder
@@ -44,6 +47,10 @@ func (m *Manager) saveStopped() error {
 // Lifecycle changes are serialized by opMu. Waiting for process exit never
 // holds mu, so status/exit readers and current proxy requests remain usable.
 func (m *Manager) startConnection(id string, userRequest bool) error {
+	return m.startWithOptions(id, userRequest, configs.RunOverrides{})
+}
+
+func (m *Manager) startWithOptions(id string, userRequest bool, overrides configs.RunOverrides) error {
 	if err := m.ctx.Err(); err != nil {
 		return err
 	}
@@ -55,6 +62,9 @@ func (m *Manager) startConnection(id string, userRequest bool) error {
 	}
 	if c.worker != nil {
 		m.mu.Unlock()
+		if overrides != (configs.RunOverrides{}) {
+			return errors.New("connection is running; use restart to change run options")
+		}
 		return nil
 	}
 	if userRequest {
@@ -121,6 +131,8 @@ func (m *Manager) startConnection(id string, userRequest bool) error {
 	}
 	dialTimeout, _ := time.ParseDuration(p.Session.DialTimeout)
 	w := &workerProcess{cmd: cmd, stdin: stdin, commands: &lockedEncoder{encoder: json.NewEncoder(stdin)}, done: make(chan struct{}), token: rand.Text(), dialTimeout: dialTimeout}
+	overrides.Apply(&p)
+	w.settings, w.overrides = p.RunSettings(), overrides
 	if err = cmd.Start(); err != nil {
 		stdin.Close()
 		stdout.Close()
@@ -168,7 +180,7 @@ func (m *Manager) startConnection(id string, userRequest bool) error {
 		m.workerExited(id, w, err)
 		close(w.done)
 	}()
-	if err = w.commands.write(workerCommand{Type: "bootstrap", Token: w.token}); err != nil {
+	if err = w.commands.write(workerCommand{Type: "bootstrap", Token: w.token, Overrides: w.settings}); err != nil {
 		stdin.Close()
 		return err
 	}
@@ -193,11 +205,21 @@ func (m *Manager) workerEvent(id string, w *workerProcess, event workerEvent) {
 		return
 	}
 	switch event.Type {
+	case "resources":
+		if c.view.Status.State == "ready" {
+			w.resources.Rows = append(w.resources.Rows, event.Resources...)
+		}
+	case "resources_ready":
+		if c.view.Status.State == "ready" {
+			w.resources.Total = event.Total
+			w.resources.Updated = time.Now().UTC().Format(time.RFC3339Nano)
+		}
 	case "endpoint":
 		w.address = event.Address
 	case "status":
 		if event.Status != nil && event.Status.Customer == id {
 			c.view.Status = *event.Status
+			w.resources = resourceList{}
 			if event.Status.State == "ready" {
 				w.everReady = true
 				c.view.Error = ""
@@ -218,6 +240,8 @@ func (m *Manager) workerEvent(id string, w *workerProcess, event workerEvent) {
 	m.mu.Unlock()
 	if event.Type == "status" && event.Status != nil {
 		m.logs.add(LogRecord{Connection: id, Message: event.Status.State + " " + event.Status.Reason})
+	} else if event.Type == "resources_ready" {
+		m.logs.add(LogRecord{Connection: id, Message: fmt.Sprintf("authorized resources updated (%d entries)", event.Total)})
 	}
 }
 
@@ -237,6 +261,7 @@ func (m *Manager) workerExited(id string, w *workerProcess, waitError error) {
 		c.view.Error = "connection process exited without a final status"
 	}
 	c.worker, c.challenge, c.submitted = nil, nil, false
+	w.resources = resourceList{}
 	c.view.Status.PID = 0
 	shouldRestart := m.ctx.Err() == nil && c.desired && code == 5 && w.everReady && c.view.Status.State != "waiting_auth" && c.view.Restarts < c.view.Config.RestartAttempts
 	if !c.desired || m.ctx.Err() != nil || code == 0 {
@@ -269,7 +294,7 @@ func (m *Manager) workerExited(id string, w *workerProcess, waitError error) {
 			valid := current != nil && current.epoch == epoch && current.desired && current.worker == nil
 			m.mu.RUnlock()
 			if valid {
-				_ = m.startConnection(id, false)
+				_ = m.startWithOptions(id, false, w.overrides)
 			}
 		}()
 	}
@@ -293,6 +318,7 @@ func (m *Manager) stopConnection(id string, userRequest bool) error {
 		c.view.Status.State = "stopped"
 	} else {
 		c.view.Status.State = "stopping"
+		w.resources = resourceList{}
 	}
 	m.mu.Unlock()
 	var persistenceError error
@@ -349,6 +375,16 @@ func (m *Manager) stopConnections(ids []string, userRequest bool) error {
 }
 
 func (m *Manager) connectionAction(id, action string, autoConnect *bool) error {
+	return m.connectionWithOptions(id, action, autoConnect, configs.RunOverrides{})
+}
+
+func (m *Manager) connectionWithOptions(id, action string, autoConnect *bool, overrides configs.RunOverrides) error {
+	if err := overrides.Validate(); err != nil {
+		return err
+	}
+	if overrides != (configs.RunOverrides{}) && action != "start" && action != "restart" {
+		return errors.New("run options require start or restart")
+	}
 	m.opMu.Lock()
 	defer m.opMu.Unlock()
 	m.mu.RLock()
@@ -365,7 +401,7 @@ func (m *Manager) connectionAction(id, action string, autoConnect *bool) error {
 		}
 		for _, c := range next.Connections {
 			if action != "stop" {
-				result = errors.Join(result, m.startConnection(c.ID, true))
+				result = errors.Join(result, m.startWithOptions(c.ID, true, overrides))
 			}
 		}
 		return result
@@ -376,14 +412,14 @@ func (m *Manager) connectionAction(id, action string, autoConnect *bool) error {
 	}
 	switch action {
 	case "start":
-		return m.startConnection(id, true)
+		return m.startWithOptions(id, true, overrides)
 	case "stop":
 		return m.stopConnection(id, true)
 	case "restart":
 		if err := m.stopConnection(id, false); err != nil {
 			return err
 		}
-		return m.startConnection(id, true)
+		return m.startWithOptions(id, true, overrides)
 	case "auto-connect":
 		if autoConnect == nil {
 			return errors.New("auto_connect is required")

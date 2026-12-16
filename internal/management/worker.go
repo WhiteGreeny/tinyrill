@@ -21,6 +21,8 @@ import (
 )
 
 type workerEvent struct {
+	Resources   []instance.ResourceEntry `json:"resources,omitempty"`
+	Total       int                      `json:"total,omitempty"`
 	Type        string                   `json:"type"`
 	Address     string                   `json:"address,omitempty"`
 	Status      *instance.Status         `json:"status,omitempty"`
@@ -36,9 +38,10 @@ type authReply struct {
 }
 
 type workerCommand struct {
-	Type  string     `json:"type"`
-	Token string     `json:"token,omitempty"`
-	Reply *authReply `json:"reply,omitempty"`
+	Overrides configs.RunOverrides `json:"overrides,omitempty"`
+	Type      string               `json:"type"`
+	Token     string               `json:"token,omitempty"`
+	Reply     *authReply           `json:"reply,omitempty"`
 }
 
 type lockedEncoder struct {
@@ -173,6 +176,10 @@ func RunWorker(ctx context.Context, path string, input io.Reader, output, diagno
 	if err != nil {
 		return fail(2, err)
 	}
+	if err := bootstrap.Overrides.Validate(); err != nil {
+		return fail(2, err)
+	}
+	bootstrap.Overrides.Apply(&p)
 	if err := p.ValidateForRun(); err != nil {
 		return fail(2, err)
 	}
@@ -181,7 +188,18 @@ func RunWorker(ctx context.Context, path string, input io.Reader, output, diagno
 	} else {
 		log.DisableDebug()
 	}
-	f := &workerFrontend{CLIFrontend: &instance.CLIFrontend{Profile: p, Output: io.Discard, Diagnostic: diagnostic, ResourceMode: "none", Version: version, Commit: commit}, events: events}
+	f := &workerFrontend{CLIFrontend: instance.NewCLIFrontend(p, io.Discard, diagnostic, version, commit), events: events}
+	f.PublishResources = func(rows []instance.ResourceEntry, total int) {
+		// Keep each JSON line below the manager's scanner limit even for large ACLs.
+		for len(rows) > 0 {
+			n := min(128, len(rows))
+			if events.write(workerEvent{Type: "resources", Resources: rows[:n]}) != nil {
+				return
+			}
+			rows = rows[n:]
+		}
+		_ = events.write(workerEvent{Type: "resources_ready", Total: total})
+	}
 	f.Prompt, f.Responder = f.prompt, f
 	defer f.Close()
 	go func() {

@@ -146,9 +146,35 @@ func TestResourceNamesCannotInjectTerminalRowsOrUnboundedText(t *testing.T) {
 	}
 }
 
+func TestManagedResourceModes(t *testing.T) {
+	p := testProfile(t)
+	domains := make(client.DomainResources)
+	for i := range 25 {
+		domains[fmt.Sprintf("host%02d.example", i)] = []client.DomainResource{
+			{Protocol: "tcp", PortMin: 80, PortMax: 80, Name: "web\napp"},
+		}
+	}
+	for mode, want := range map[string]int{"full": 25, "summary": 20, "none": 0} {
+		p.Resources = mode
+		var diagnostic bytes.Buffer
+		f := NewCLIFrontend(p, &bytes.Buffer{}, &diagnostic, "", "")
+		called := false
+		f.PublishResources = func(rows []ResourceEntry, total int) {
+			called = true
+			if total != 25 || len(rows) != want || len(rows) == 0 || rows[0].Name != "web?app" {
+				t.Errorf("unexpected %s resource list: %d of %d", mode, len(rows), total)
+			}
+		}
+		f.Resources(1, nil, domains)
+		if called != (want > 0) || diagnostic.Len() != 0 {
+			t.Errorf("unexpected publication or logging in mode %s", mode)
+		}
+	}
+}
+
 func TestResourceDisplayModesAndUntrustedLabels(t *testing.T) {
 	var diagnostic bytes.Buffer
-	f := &CLIFrontend{Profile: testProfile(t), Diagnostic: &diagnostic}
+	f := &CLIFrontend{Profile: testProfile(t), Diagnostic: &diagnostic, ResourceMode: "summary"}
 	domains := make(client.DomainResources)
 	for i := range 25 {
 		domains[fmt.Sprintf("host%02d.example", i)] = []client.DomainResource{{Protocol: "tcp", PortMin: 80, PortMax: 80}}

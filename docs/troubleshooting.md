@@ -24,15 +24,17 @@
 
 ### 记录登录和握手过程
 
-停止使用同一状态目录的托管连接，再以前台模式运行。如果托管配置将两个 `listen` 地址都关闭了，先为前台运行安排一个空闲的回环端口。
+后台运行时可执行 `tinyrill connection restart --id customer-a --auth-debug --resources none`，将 `customer-a` 换成实际连接 ID。也可以在管理页面的“运行设置”中勾选“认证诊断报告”，保存并重新连接，排查结束后关闭该选项。
+
+如需前台运行，先停止使用同一状态目录的托管连接。如果托管配置将两个 `listen` 地址都关闭了，先为前台运行安排一个空闲的回环端口。
 
 ```sh
 tinyrill run --config profiles/customer.yaml --auth-debug --resources none
 ```
 
-`--auth-debug` 只对本次 `run` 生效，无需打开 YAML 中的 `debug`。终端会提示 `session.state_dir` 下的 `auth-debug.json` 路径。初次登录失败时也会保留已采集的事件。如果复用了有效会话，可能没有新的密码认证记录。
+`--auth-debug` 临时开启本次运行的诊断，无需打开 YAML 中的 `debug`。终端或管理页面的“运行设置”会显示 `session.state_dir` 下的 `auth-debug.json` 路径。初次登录失败时也会保留已采集的事件。如果复用了有效会话，可能没有新的密码认证记录。
 
-1. 发生问题后先保存报告。再次使用 `--auth-debug` 会覆盖上一次报告。不带此选项运行时，已有报告仍会保留。
+1. 发生问题后先保存报告。再次开启认证诊断会覆盖上一次报告。关闭诊断时已有报告仍会保留。
 2. 核对 `started_at`、`updated_at`、版本和提交号，确认报告属于本次运行。出现保存失败提示时，检查目录权限与磁盘空间。
 3. 查看相应协议的字段。`truncated` 表示记录达到采集上限，`dropped_events` 记录被移除的旧事件数量。
 
@@ -68,7 +70,7 @@ tinyrill run --config profiles/customer.yaml --auth-debug --resources none
 
 ## 授权资源缺少名称或描述
 
-EC 和 aTrust 连接就绪后默认显示最多 20 条资源。前台使用 `--resources full` 查看完整列表，使用 `--resources none` 关闭展示。名称、分组、描述和备注用于显示，访问权限以网关下发的目标与协议为准。
+EC 和 aTrust 连接就绪后默认显示全部资源。使用 `--resources summary` 最多显示 20 条，使用 `--resources none` 关闭展示。后台可在“授权资源”中查看列表，在“运行设置”中修改展示方式。名称、分组、描述和备注用于显示，访问权限以网关下发的目标与协议为准。
 
 需要定位字段时，优先使用仅记录结构的命令。
 

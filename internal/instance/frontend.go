@@ -25,6 +25,7 @@ type CLIFrontend struct {
 	Profile             configs.Profile
 	Output, Diagnostic  io.Writer
 	ResourceMode        string
+	PublishResources    func([]ResourceEntry, int)
 	DebugResources      bool
 	DebugResourceValues bool
 	DebugAuth           bool
@@ -40,6 +41,14 @@ type CLIFrontend struct {
 	resumed             func()
 	Prompt              credentials.Prompt
 	Responder           authchallenge.Responder
+}
+
+func NewCLIFrontend(p configs.Profile, out, diagnostic io.Writer, version, commit string) *CLIFrontend {
+	return &CLIFrontend{
+		Profile: p, Output: out, Diagnostic: diagnostic, Version: version, Commit: commit,
+		ResourceMode: p.Resources, DebugAuth: p.Diagnostics.Auth,
+		DebugResources: p.Diagnostics.Resource, DebugResourceValues: p.Diagnostics.ResourceValues,
+	}
 }
 
 func (f *CLIFrontend) Status(s Status) {

@@ -41,7 +41,7 @@ const usage = `tinyrill — customer VPN connections and group proxies
 
   tinyrill                        Open the management page (and the Windows tray)
   tinyrill run --config customer.yaml [--resources summary|full|none]
-               [--auth-debug] [--resource-debug] [--resource-debug-values]
+               [--debug] [--auth-debug] [--resource-debug] [--resource-debug-values]
   tinyrill auth-info --config customer.yaml
   tinyrill config-check --config customer.yaml
   tinyrill credentials status|set|delete --config customer.yaml
@@ -96,21 +96,15 @@ func runCLI(ctx context.Context, args []string, out, diagnostic io.Writer) int {
 	flags := flag.NewFlagSet(command, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	path := flags.String("config", "", "YAML configuration")
-	resourceMode := "summary"
-	debugResources := false
-	debugResourceValues := false
-	debugAuth := false
+	var overrides configs.RunOverrides
 	if command == "run" {
-		flags.BoolVar(&debugAuth, "auth-debug", false, "save authentication/OpenVPN connection diagnostics; show OpenVPN progress on stderr")
-		flags.StringVar(&resourceMode, "resources", "summary", "authorized resource display: summary, full or none")
-		flags.BoolVar(&debugResources, "resource-debug", false, "save resource field names and types, with values omitted")
-		flags.BoolVar(&debugResourceValues, "resource-debug-values", false, "also save actual resource values to a private local file for manual review")
+		overrides.Register(flags)
 	}
 	if flags.Parse(args) != nil || flags.NArg() != 0 || *path == "" {
 		return cliError(diagnostic, 2, errors.New("expected --config PATH; unknown arguments are not accepted"))
 	}
-	if resourceMode != "summary" && resourceMode != "full" && resourceMode != "none" {
-		return cliError(diagnostic, 2, errors.New("--resources must be summary, full or none"))
+	if err := overrides.Validate(); err != nil {
+		return cliError(diagnostic, 2, err)
 	}
 	loadProfile := configs.LoadProfile
 	if command != "run" {
@@ -120,6 +114,7 @@ func runCLI(ctx context.Context, args []string, out, diagnostic io.Writer) int {
 	if err != nil {
 		return cliError(diagnostic, 2, err)
 	}
+	overrides.Apply(&p)
 	if p.OpenVPN != nil {
 		if p.OpenVPNOptions.Insecure != nil && *p.OpenVPNOptions.Insecure {
 			fmt.Fprintln(diagnostic, "Warning: using openvpn.insecure: true (enables SHA1 certificate signatures and legacy TLS key exchange; CA verification remains required)")
@@ -180,7 +175,7 @@ func runCLI(ctx context.Context, args []string, out, diagnostic io.Writer) int {
 		}
 		return cliError(diagnostic, 2, err)
 	}
-	frontend := &instance.CLIFrontend{Profile: p, Output: out, Diagnostic: diagnostic, ResourceMode: resourceMode, DebugResources: debugResources, DebugResourceValues: debugResourceValues, DebugAuth: debugAuth, Version: Version, Commit: Commit}
+	frontend := instance.NewCLIFrontend(p, out, diagnostic, Version, Commit)
 	defer frontend.Close()
 	err = instance.Run(ctx, p, material, frontend)
 	if err == nil || ctx.Err() != nil || errors.Is(err, terminal.ErrCanceled) {

@@ -213,7 +213,28 @@ EC 会优先复用会话。若网关明确要求重新认证，或复用旧会�
 
 前台运行时，标准输出（`stdout`）提供 JSON 状态事件，标准错误（`stderr`）用于诊断和交互。`status.json` 记录客户 ID、会话代次、连接状态、进程 ID 和时间。请勿公开认证链接和验证码图片。断线恢复后会重建解析缓存和网络栈，应用需要重新建立 TCP 连接。
 
-EC 和 aTrust 前台连接就绪和恢复成功后，stderr 默认显示客户、代理监听地址与授权资源摘要（最多 20 条去重条目）。`tinyrill run --config profiles/customer.yaml --resources full` 显示完整列表，`--resources none` 关闭展示。该选项仅作用于本次运行，不改变 YAML 或路由规则。列表包含已解析的域名、IPv4 地址/范围、协议、端口和资源说明。`permitted` 表示规则允许 TCP，UDP/ICMP 标为 `unsupported`。这是网关授权信息，没有主动探测可达性。资源信息属于客户网络信息，保存 stderr 日志时按内部资料管理。
+EC 和 aTrust 连接就绪或恢复后默认展示全部授权资源。前台运行时查看 stderr，后台运行时在管理页面点击对应连接的“授权资源”。已有配置省略下列字段时也使用这些默认值。
+
+```yaml
+resources: full
+debug: false
+diagnostics:
+  auth: false
+  resource: false
+  resource_values: false
+```
+
+| 客户 YAML 字段 | 本次启动的命令行选项 | 作用 |
+|---|---|---|
+| `resources` | `--resources full` | `full` 展示全部，`summary` 最多展示 20 条去重记录，`none` 关闭展示 |
+| `debug` | `--debug` | 记录详细代理和 DNS 日志 |
+| `diagnostics.auth` | `--auth-debug` | 生成认证和连接诊断报告 |
+| `diagnostics.resource` | `--resource-debug` | 记录资源字段名和类型 |
+| `diagnostics.resource_values` | `--resource-debug-values` | 保存可能含鉴权信息的资源原始数据，同时生成字段结构报告 |
+
+`run`、`connection start` 和 `connection restart` 都接受这些选项。明确指定的选项优先于 YAML，例如 `--auth-debug=false` 临时关闭认证诊断。资源展示不影响授权、路由或诊断文件生成。若要停止保存原始数据，需关闭 `resource_values`。已生成的文件会保留。
+
+列表包含域名、IPv4 地址或范围、协议、端口和资源说明。前台的 `permitted` 表示规则允许 TCP，UDP/ICMP 标为 `unsupported`。网关授权情况无法确认实际可达性。资源信息属于客户网络信息，保存 stderr 日志时按内部资料管理。
 
 `RESOURCE` 列分别显示以下非空字段。续行与第一行对齐。
 

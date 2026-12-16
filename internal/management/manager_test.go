@@ -76,6 +76,35 @@ func customerFile(t *testing.T, dir, id string) string {
 	return path
 }
 
+func TestResourceListFollowsWorkerLifetime(t *testing.T) {
+	m := testManager(t)
+	w := &workerProcess{}
+	m.connections["a"] = &connectionState{worker: w}
+	t.Cleanup(func() { delete(m.connections, "a") })
+	m.workerEvent("a", w, workerEvent{Type: "status", Status: &instance.Status{Customer: "a", State: "ready"}})
+	m.workerEvent("a", w, workerEvent{Type: "resources", Resources: []instance.ResourceEntry{{Target: "private.invalid"}}})
+	if list, _ := m.connectionResources("a", ""); len(list.Rows) != 0 {
+		t.Fatal("published incomplete list")
+	}
+	m.workerEvent("a", w, workerEvent{Type: "resources_ready", Total: 1})
+	list, err := m.connectionResources("a", "")
+	if err != nil || len(list.Rows) != 1 || list.Total != 1 || list.Updated == "" {
+		t.Fatalf("missing resource list: %v", err)
+	}
+	if cached, _ := m.connectionResources("a", list.Updated); len(cached.Rows) != 0 {
+		t.Fatal("unchanged list sent again")
+	}
+	for _, record := range m.logs.list(0, "", "") {
+		if strings.Contains(record.Message, "private.invalid") {
+			t.Fatal("resource address leaked into management logs")
+		}
+	}
+	m.workerEvent("a", w, workerEvent{Type: "status", Status: &instance.Status{Customer: "a", State: "reconnecting"}})
+	if len(w.resources.Rows) != 0 {
+		t.Fatal("old resources retained after disconnection")
+	}
+}
+
 func TestManagerRegistrationAndSharedMembership(t *testing.T) {
 	m := testManager(t)
 	for _, id := range []string{"a", "b"} {

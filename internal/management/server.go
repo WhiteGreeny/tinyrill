@@ -142,6 +142,32 @@ func (m *Manager) handler(endpoint Endpoint) http.Handler {
 		switch r.Method + " " + r.URL.Path {
 		case "GET /api/status":
 			jsonResponse(w, m.snapshot())
+		case "GET /api/resources":
+			query := r.URL.Query()
+			list, err := m.connectionResources(query.Get("id"), query.Get("since"))
+			if err != nil {
+				apiError(w, err)
+				return
+			}
+			jsonResponse(w, list)
+		case "GET /api/settings":
+			view, err := m.connectionSettings(r.URL.Query().Get("id"))
+			if err != nil {
+				apiError(w, err)
+				return
+			}
+			jsonResponse(w, view)
+		case "POST /api/settings":
+			var request settingsRequest
+			if err := decodeRequest(w, r, &request); err != nil {
+				apiError(w, err)
+				return
+			}
+			if err := m.saveSettings(request); err != nil {
+				apiError(w, err)
+				return
+			}
+			jsonResponse(w, map[string]bool{"saved": true})
 		case "GET /api/logs":
 			after, _ := strconv.ParseUint(r.URL.Query().Get("after"), 10, 64)
 			jsonResponse(w, m.logs.list(after, r.URL.Query().Get("connection"), r.URL.Query().Get("group")))
@@ -183,15 +209,16 @@ func (m *Manager) handler(endpoint Endpoint) http.Handler {
 			jsonResponse(w, map[string]string{"id": id})
 		case "POST /api/connection-action":
 			var request struct {
-				ID          string `json:"id"`
-				Action      string `json:"action"`
-				AutoConnect *bool  `json:"auto_connect"`
+				Overrides   configs.RunOverrides `json:"overrides"`
+				ID          string               `json:"id"`
+				Action      string               `json:"action"`
+				AutoConnect *bool                `json:"auto_connect"`
 			}
 			if err := decodeRequest(w, r, &request); err != nil {
 				apiError(w, err)
 				return
 			}
-			if err := m.connectionAction(request.ID, request.Action, request.AutoConnect); err != nil {
+			if err := m.connectionWithOptions(request.ID, request.Action, request.AutoConnect, request.Overrides); err != nil {
 				apiError(w, err)
 				return
 			}

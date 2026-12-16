@@ -72,7 +72,7 @@ openvpn:
 
 ## 连接与握手日志
 
-在前台启动命令后添加 `--auth-debug`，即可记录连接和握手过程。
+在管理页面的“运行设置”中勾选“认证诊断报告”，保存并重新连接即可记录连接和握手过程。只需临时开启时，使用 `tinyrill connection restart --id customer-a --auth-debug`，将 `customer-a` 换成实际连接 ID。前台运行也可以指定 `--auth-debug`。
 
 ```powershell
 .\tinyrill.exe run --config .\profiles\customer.yaml --auth-debug

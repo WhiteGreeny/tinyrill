@@ -40,3 +40,9 @@ tls:
   # ca_file: "./customer-ca.pem"
 # 【排障时开启】普通失败日志和资源列表不需要此开关。
 # debug: true
+# 默认展示全部授权资源。summary 最多展示 20 条，none 关闭展示。
+# resources: full
+# diagnostics:
+#   auth: false
+#   resource: false
+#   resource_values: false  # 原始数据可能包含鉴权信息，仅在本地排查时开启。

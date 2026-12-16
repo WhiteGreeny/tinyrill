@@ -28,6 +28,9 @@ const Help = `Background management:
   tinyrill connection add --config customer.yaml [--group default] [--auto-connect]
   tinyrill connection list
   tinyrill connection start|stop|restart --id ID|all
+    start and restart accept [--resources full|summary|none] [--debug]
+      [--auth-debug] [--resource-debug] [--resource-debug-values]
+    Use =false to disable a profile switch for this run.
   tinyrill connection auth|remove --id ID
   tinyrill connection auto-connect --id ID --enabled true|false
   tinyrill group list
@@ -72,8 +75,15 @@ func RunCLI(ctx context.Context, args []string, out, diagnostic io.Writer, versi
 	autoConnect := flags.Bool("auto-connect", false, "connect when the manager starts")
 	enabled := flags.String("enabled", "", "true or false")
 	follow := flags.Bool("follow", false, "follow log records")
+	var overrides configs.RunOverrides
+	if command == "connection" && (action == "start" || action == "restart") {
+		overrides.Register(flags)
+	}
 	if err := flags.Parse(remaining); err != nil || flags.NArg() != 0 {
 		return fail(errors.New("invalid management arguments; use tinyrill manager help"))
+	}
+	if err := overrides.Validate(); err != nil {
+		return fail(err)
 	}
 	if command == "internal-worker" {
 		if *path == "" {
@@ -228,6 +238,9 @@ func RunCLI(ctx context.Context, args []string, out, diagnostic io.Writer, versi
 		return 0, true
 	}
 	request := map[string]any{"id": *id, "action": action}
+	if overrides != (configs.RunOverrides{}) {
+		request["overrides"] = overrides
+	}
 	if action == "auto-connect" {
 		if *enabled != "true" && *enabled != "false" {
 			return fail(errors.New("--enabled must be true or false"))

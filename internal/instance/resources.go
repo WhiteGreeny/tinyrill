@@ -14,6 +14,19 @@ import (
 
 const resourceSummaryLimit = 20
 
+// ResourceEntry only contains sanitized display data, never raw gateway records.
+type ResourceEntry struct {
+	Target           string `json:"target"`
+	Protocol         string `json:"protocol"`
+	PortMin          int    `json:"port_min"`
+	PortMax          int    `json:"port_max"`
+	Name             string `json:"name,omitempty"`
+	Description      string `json:"description,omitempty"`
+	Note             string `json:"note,omitempty"`
+	GroupName        string `json:"group_name,omitempty"`
+	GroupDescription string `json:"group_description,omitempty"`
+}
+
 type resourceRow struct {
 	name, description, note     string
 	groupName, groupDescription string
@@ -24,7 +37,7 @@ type resourceRow struct {
 // Resources describes the parsed authorization rules without probing targets or
 // changing routing. Human-readable output stays separate from JSON status events.
 func (f *CLIFrontend) Resources(generation uint64, ips []client.IPResource, domains client.DomainResources) {
-	if f.ResourceMode == "none" || f.Diagnostic == nil {
+	if f.ResourceMode == "none" || (f.Diagnostic == nil && f.PublishResources == nil) {
 		return
 	}
 	rows := make([]resourceRow, 0, len(ips)+len(domains))
@@ -55,6 +68,23 @@ func (f *CLIFrontend) Resources(generation uint64, ips []client.IPResource, doma
 			cmp.Compare(a.name, b.name), cmp.Compare(a.description, b.description), cmp.Compare(a.note, b.note))
 	})
 	rows = slices.Compact(rows) // Presentation only: distinct routing metadata is retained by the client.
+	shown := len(rows)
+	if f.ResourceMode == "summary" {
+		shown = min(shown, resourceSummaryLimit)
+	}
+	if f.PublishResources != nil {
+		entries := make([]ResourceEntry, 0, shown)
+		for _, row := range rows[:shown] {
+			entries = append(entries, ResourceEntry{
+				Target: resourceText(row.target), Protocol: resourceText(row.protocol),
+				PortMin: row.portMin, PortMax: row.portMax,
+				Name: resourceText(row.name), Description: resourceText(row.description), Note: resourceText(row.note),
+				GroupName: resourceText(row.groupName), GroupDescription: resourceText(row.groupDescription),
+			})
+		}
+		f.PublishResources(entries, len(rows))
+		return
+	}
 	tcp := 0
 	for _, row := range rows {
 		if row.protocol == "tcp" || row.protocol == "all" {
@@ -79,10 +109,6 @@ func (f *CLIFrontend) Resources(generation uint64, ips []client.IPResource, doma
 	}
 	fmt.Fprintf(out, "Authorized resources: %d entries; %d permit TCP.\n", len(rows), tcp)
 	fmt.Fprintln(out, "Gateway authorization only; reachability is not tested. HTTP/SOCKS5 support TCP only.")
-	shown := len(rows)
-	if f.ResourceMode != "full" {
-		shown = min(shown, resourceSummaryLimit)
-	}
 	table := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
 	// Metadata stays in the last column so wide Unicode text does not shift
 	// the address/port/protocol columns. Each field retains its own label.
