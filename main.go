@@ -16,6 +16,7 @@ import (
 	"github.com/mythologyli/zju-connect/client/atrust/auth"
 	"github.com/mythologyli/zju-connect/configs"
 	"github.com/mythologyli/zju-connect/internal/credentials"
+	"github.com/mythologyli/zju-connect/internal/hostnet"
 	"github.com/mythologyli/zju-connect/internal/instance"
 	"github.com/mythologyli/zju-connect/internal/management"
 	"github.com/mythologyli/zju-connect/internal/state"
@@ -29,6 +30,17 @@ var Version = "dev"
 var Commit = "unknown"
 
 func main() {
+	if handled, err := hostnet.ServiceCommand(os.Args[1:]); handled {
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			var errno syscall.Errno
+			if errors.As(err, &errno) {
+				os.Exit(int(errno))
+			}
+			os.Exit(13)
+		}
+		return
+	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	if handled, code := management.LaunchDesktop(ctx, os.Args[1:]); handled {
@@ -48,6 +60,8 @@ const usage = `tinyrill — customer VPN connections and group proxies
   tinyrill session clear --config customer.yaml
   tinyrill manager help
   tinyrill manager start|ui
+  tinyrill tun start|stop|status|recover
+  tinyrill tun install|uninstall  (Windows)
   tinyrill tray start
   tinyrill version
 

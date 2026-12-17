@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,6 +20,7 @@ import (
 	"github.com/mythologyli/zju-connect/client/authchallenge"
 	"github.com/mythologyli/zju-connect/configs"
 	"github.com/mythologyli/zju-connect/dial"
+	"github.com/mythologyli/zju-connect/internal/hostnet"
 	"github.com/mythologyli/zju-connect/internal/instance"
 	"github.com/mythologyli/zju-connect/internal/routing"
 	"github.com/mythologyli/zju-connect/internal/securefile"
@@ -38,12 +40,15 @@ type ConnectionView struct {
 }
 
 type GroupView struct {
-	Config configs.Group `json:"config"`
-	State  string        `json:"state"`
-	Error  string        `json:"error,omitempty"`
+	Enabled bool          `json:"enabled"`
+	TUN     bool          `json:"tun"`
+	Config  configs.Group `json:"config"`
+	State   string        `json:"state"`
+	Error   string        `json:"error,omitempty"`
 }
 
 type Snapshot struct {
+	TUN           TUNView          `json:"tun"`
 	SchemaVersion int              `json:"schema_version"`
 	PID           int              `json:"pid"`
 	SummaryState  string           `json:"summary_state"`
@@ -59,6 +64,9 @@ func (s Snapshot) summaryState() string {
 		if summaryPriority(candidate) > summaryPriority(state) {
 			state = candidate
 		}
+	}
+	if s.TUN.State == "failed" || s.TUN.Error != "" {
+		consider("failed")
 	}
 	for _, g := range s.Groups {
 		consider(g.State)
@@ -96,6 +104,7 @@ func summaryPriority(state string) int {
 }
 
 type connectionState struct {
+	gateway   gatewayPreview
 	view      ConnectionView
 	worker    *workerProcess
 	desired   bool
@@ -110,6 +119,8 @@ type groupState struct {
 }
 
 type Manager struct {
+	tun             *tunRuntime
+	tunView         TUNView
 	opMu            sync.Mutex
 	mu              sync.RWMutex
 	ctx             context.Context
@@ -141,7 +152,7 @@ func newManager(ctx context.Context, dir string, config configs.Manager) (*Manag
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(ctx)
-	m := &Manager{ctx: ctx, cancel: cancel, dir: dir, executable: executable, config: config, logs: logs,
+	m := &Manager{tunView: TUNView{State: "stopped"}, ctx: ctx, cancel: cancel, dir: dir, executable: executable, config: config, logs: logs,
 		connections: make(map[string]*connectionState), groups: make(map[string]*groupState), manualStopped: make(map[string]bool)}
 	if data, err := securefile.ReadLimited(filepath.Join(dir, "stopped.json"), 64<<10); err == nil {
 		if json.Unmarshal(data, &m.manualStopped) != nil {
@@ -160,7 +171,7 @@ func newManager(ctx context.Context, dir string, config configs.Manager) (*Manag
 	for _, c := range config.Connections {
 		m.connections[c.ID] = &connectionState{view: ConnectionView{Config: c, Status: instance.Status{SchemaVersion: 1, Customer: c.ID, State: "stopped"}}}
 		if p, err := configs.LoadManagedProfile(c.Config); err == nil {
-			m.connections[c.ID].view.Protocol = p.Protocol
+			m.connections[c.ID].setProfile(p)
 		}
 	}
 	m.syncGroups()
@@ -168,11 +179,18 @@ func newManager(ctx context.Context, dir string, config configs.Manager) (*Manag
 }
 
 func (m *Manager) snapshot() Snapshot {
+	serviceStatus := hostnet.ServiceStatus()
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	result := Snapshot{SchemaVersion: 1, PID: os.Getpid(), Connections: []ConnectionView{}, Groups: []GroupView{}}
+	result := Snapshot{TUN: m.tunView, SchemaVersion: 1, PID: os.Getpid(), Connections: []ConnectionView{}, Groups: []GroupView{}}
+	result.TUN.Service = serviceStatus
+	result.TUN.Config = m.config.TUN
+	result.TUN.Defaults = make(map[string]string)
 	for _, c := range m.config.Connections {
 		view := m.connections[c.ID].view
+		if gateway := m.connections[c.ID].gateway; gateway.Address != "" {
+			result.TUN.Gateways = append(result.TUN.Gateways, m.previewGateway(gateway))
+		}
 		if w := m.connections[c.ID].worker; w != nil && w.settings.Resources != nil {
 			view.ResourceMode = *w.settings.Resources
 		}
@@ -181,8 +199,14 @@ func (m *Manager) snapshot() Snapshot {
 		result.Connections = append(result.Connections, view)
 	}
 	for _, g := range m.config.Groups {
+		if m.config.TUN.Uses(g.ID) {
+			result.TUN.Defaults[g.ID] = g.Default
+		}
 		if state := m.groups[g.ID]; state != nil {
-			result.Groups = append(result.Groups, state.view)
+			view := state.view
+			view.Enabled = !g.Disabled
+			view.TUN = m.tunView.State == "running" && m.config.TUN.Uses(g.ID)
+			result.Groups = append(result.Groups, view)
 		} else {
 			result.Groups = append(result.Groups, GroupView{Config: g, State: "starting"})
 		}
@@ -199,14 +223,23 @@ func (m *Manager) groupDial(id string) func(context.Context, string, string) (ne
 			m.mu.RUnlock()
 			return nil, errors.New("group is stopped")
 		}
-		group := state.view.Config
+		group, rt := state.view.Config, m.tun
 		m.mu.RUnlock()
+		// Some SOCKS clients resolve locally and send a synthetic address.
+		if dst, err := netip.ParseAddrPort(address); err == nil && rt != nil && netip.MustParsePrefix(configs.FakePrefix).Contains(dst.Addr()) {
+			name, release, err := rt.dns.Acquire(dst.Addr())
+			if err != nil {
+				return nil, err
+			}
+			defer release()
+			address = net.JoinHostPort(name, fmt.Sprint(dst.Port()))
+		}
 		conn, decision, err := routing.Dial(ctx, group, m, network, address)
 		message := "connection opened"
 		if err != nil {
 			message = safeError(err)
 		}
-		m.logs.add(LogRecord{Group: id, Connection: decision.Target, Rule: decision.Rule, Target: address, Message: message})
+		m.logs.add(LogRecord{Source: "proxy", Protocol: network, Group: id, Connection: decision.Target, Rule: decision.Rule, Target: address, Message: message})
 		return conn, err
 	}
 }
@@ -218,6 +251,11 @@ func (m *Manager) DialConnection(ctx context.Context, id, network, address strin
 		m.mu.RUnlock()
 		return nil, fmt.Errorf("connection %s: %w", id, dial.ErrSessionUnavailable)
 	}
+	if (network == "udp" || network == "udp4") && !c.view.Status.UDP {
+		m.mu.RUnlock()
+		return nil, fmt.Errorf("connection %s does not support UDP on this tunnel", id)
+	}
+	generation := c.view.Status.Generation
 	w := c.worker
 	endpoint, token, timeout := w.address, w.token, w.dialTimeout
 	m.mu.RUnlock()
@@ -226,7 +264,7 @@ func (m *Manager) DialConnection(ctx context.Context, id, network, address strin
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	return dialData(ctx, endpoint, token, network, address)
+	return dialSession(ctx, endpoint, dataRequest{Token: token, Generation: generation, Network: network, Address: address})
 }
 
 // Called with opMu held (or during construction). Rule changes keep listeners
@@ -353,6 +391,13 @@ func (m *Manager) saveConfig(next configs.Manager) error {
 	if err := next.Validate(); err != nil {
 		return err
 	}
+	if m.tun != nil && !next.TUN.Enabled {
+		active := next
+		active.TUN.Enabled = true
+		if err := active.Validate(); err != nil {
+			return err
+		}
+	}
 	if err := validateProfiles(next); err != nil {
 		return err
 	}
@@ -362,6 +407,10 @@ func (m *Manager) saveConfig(next configs.Manager) error {
 	}
 	if len(data) > configs.MaxConfigBytes {
 		return errors.New("manager configuration exceeds 64 KiB")
+	}
+	// The strict reader also limits nesting and total YAML nodes.
+	if _, err := configs.ParseManager(data, m.dir); err != nil {
+		return err
 	}
 	if err = securefile.Write(filepath.Join(m.dir, "manager.yaml"), data); err != nil {
 		return err
@@ -438,7 +487,8 @@ func (m *Manager) addConnection(request AddConnection) (string, error) {
 		return "", errors.New("destination group does not exist")
 	}
 	group := &next.Groups[index]
-	if len(group.Members) == 0 && len(group.Rules) == 0 && (group.Default == "" || group.Default == configs.Reject) {
+	usedByTUN := (m.tun != nil || next.TUN.Enabled) && next.TUN.Uses(groupID)
+	if !usedByTUN && len(group.Members) == 0 && len(group.Rules) == 0 && (group.Default == "" || group.Default == configs.Reject) {
 		group.Default = p.ID
 	}
 	group.Members = append(group.Members, p.ID)
@@ -446,7 +496,7 @@ func (m *Manager) addConnection(request AddConnection) (string, error) {
 		return "", err
 	}
 	m.mu.Lock()
-	m.connections[p.ID].view.Protocol = p.Protocol
+	m.connections[p.ID].setProfile(p)
 	m.mu.Unlock()
 	m.logs.add(LogRecord{Connection: p.ID, Group: groupID, Message: "connection registered"})
 	if request.AutoConnect {

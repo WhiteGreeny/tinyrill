@@ -51,6 +51,36 @@ groups:
 	}
 }
 
+func TestTUNConfiguration(t *testing.T) {
+	data := `tun:
+  enabled: true
+  default_group: default
+  dns: {mode: fake-ip}
+  rules:
+    - process_name: idea64.exe
+      domain_suffix: Corp.Example.
+      ports: [53]
+      protocol: udp
+      group: office
+groups:
+  - id: office
+    default: DIRECT
+`
+	m, err := ParseManager([]byte(data), t.TempDir())
+	if err != nil || m.TUN.Rules[0].DomainSuffix != "corp.example" || !m.TUN.Uses("office") {
+		t.Fatalf("TUN configuration %v: %v", m.TUN, err)
+	}
+	for from, to := range map[string]string{
+		"fake-ip": "public", "protocol: udp": "protocol: all",
+		"group: office": "group: unknown", "ports: [53]": "ports: [65536]",
+		"default: DIRECT": "disabled: true", "domain_suffix: Corp.Example.": "cidr: 198.19.128.0/24",
+	} {
+		if _, err := ParseManager([]byte(strings.Replace(data, from, to, 1)), t.TempDir()); err == nil {
+			t.Errorf("accepted %q", to)
+		}
+	}
+}
+
 func TestManagerSharedMembersAndListenerConflicts(t *testing.T) {
 	m := DefaultManager()
 	m.Connections = []ManagedConnection{{ID: "a", Config: "a.yaml"}}

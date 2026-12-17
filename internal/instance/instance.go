@@ -38,6 +38,7 @@ import (
 )
 
 type Status struct {
+	UDP           bool      `json:"udp,omitempty"`
 	SchemaVersion int       `json:"schema_version"`
 	Customer      string    `json:"customer"`
 	Generation    uint64    `json:"generation"`
@@ -151,8 +152,9 @@ func run(ctx context.Context, p configs.Profile, material Material, ui Frontend,
 	binding := identity.ForProfile(p)
 	var generation uint64 = 1
 	authDiagnostics := ui.AuthDiagnostics(generation)
+	var udpCapable bool
 	emit := func(status, reason string) {
-		value := Status{SchemaVersion: 1, Customer: p.ID, Generation: generation, State: status, Reason: reason, PID: os.Getpid(), At: time.Now().UTC()}
+		value := Status{UDP: status == "ready" && udpCapable, SchemaVersion: 1, Customer: p.ID, Generation: generation, State: status, Reason: reason, PID: os.Getpid(), At: time.Now().UTC()}
 		ui.Status(value)
 		if err := directory.SaveStatus(value); err != nil {
 			log.Println("Unable to persist instance status")
@@ -232,6 +234,7 @@ func run(ctx context.Context, p configs.Profile, material Material, ui Frontend,
 		}
 		ready := err == nil
 		if ready {
+			_, udpCapable = connection.stack.(*gvisor.Stack)
 			ui.Authenticated(ctx)
 			emit("ready", "")
 			ips, _ := connection.client.IPResources()
@@ -416,6 +419,15 @@ func (o *owner) start(ctx context.Context, p configs.Profile) error {
 			defer cancel()
 			return dialer.Dial(ctx, network, address)
 		})
+		if backend, ok := o.backend.(interface {
+			SetResolver(func(context.Context, string) (net.IP, error))
+		}); ok {
+			resolver := o.resolver
+			backend.SetResolver(func(ctx context.Context, host string) (net.IP, error) {
+				_, ip, err := resolver.Resolve(ctx, host)
+				return ip, err
+			})
+		}
 	} else {
 		o.proxies.Start(dialer, o.resolver, duration(p.Session.DialTimeout))
 	}

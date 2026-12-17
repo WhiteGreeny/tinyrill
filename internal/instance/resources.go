@@ -100,7 +100,7 @@ func (f *CLIFrontend) Resources(generation uint64, ips []client.IPResource, doma
 		fmt.Fprintf(out, "HTTP listen: %s\n", resourceText(f.Profile.Listen.HTTP))
 	}
 	if f.Profile.Protocol == "openvpn" {
-		fmt.Fprintln(out, "OpenVPN: IPv4 TCP destinations use the VPN tunnel; no application-resource ACL is applied.")
+		fmt.Fprintln(out, "OpenVPN: IPv4 TCP and UDP destinations use the VPN tunnel; no application-resource ACL is applied.")
 		return
 	}
 	if len(rows) == 0 {

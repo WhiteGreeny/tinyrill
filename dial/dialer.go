@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"strconv"
+	"strings"
 
 	"github.com/mythologyli/zju-connect/client"
 	"github.com/mythologyli/zju-connect/internal/ipresource"
@@ -18,7 +19,7 @@ import (
 var (
 	ErrACLDenied          = errors.New("destination is not authorized by the VPN resources")
 	ErrAddressFamily      = errors.New("VPN business connections require IPv4")
-	ErrUnsupportedNetwork = errors.New("only TCP business connections are supported")
+	ErrUnsupportedNetwork = errors.New("only IPv4 TCP and UDP business connections are supported")
 	ErrSessionUnavailable = errors.New("VPN session is unavailable")
 )
 
@@ -36,9 +37,10 @@ func (d *Dialer) DialIPPort(ctx context.Context, network, address string) (net.C
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if network != "tcp" && network != "tcp4" {
+	if network != "tcp" && network != "tcp4" && network != "udp" && network != "udp4" {
 		return nil, ErrUnsupportedNetwork
 	}
+	network = strings.TrimSuffix(network, "4")
 	host, portText, err := net.SplitHostPort(address)
 	if err != nil {
 		return nil, fmt.Errorf("invalid destination: %w", err)
@@ -54,15 +56,15 @@ func (d *Dialer) DialIPPort(ctx context.Context, network, address string) (net.C
 	matched := false
 	switch resources := ctx.Value(resolve.ContextKeyDomainResource).(type) {
 	case []client.DomainResource:
-		if resource, ok := matchDomainResourceForTunnel(resources, "tcp", port); ok {
+		if resource, ok := matchDomainResourceForTunnel(resources, network, port); ok {
 			ctx = context.WithValue(ctx, resolve.ContextKeyDomainResource, resource)
 			matched = true
 		}
 	case client.DomainResource:
-		_, matched = matchDomainResourceForTunnel([]client.DomainResource{resources}, "tcp", port)
+		_, matched = matchDomainResourceForTunnel([]client.DomainResource{resources}, network, port)
 	}
 	if !matched && d.resourceIndex != nil {
-		if resource, ok := matchIPResourceForTunnel(d.resourceIndex, ip, "tcp", port); ok {
+		if resource, ok := matchIPResourceForTunnel(d.resourceIndex, ip, network, port); ok {
 			ctx = context.WithValue(ctx, resolve.ContextKeyDomainResource, []client.DomainResource(nil))
 			ctx = context.WithValue(ctx, resolve.ContextKeyIPResource, resource)
 			matched = true
@@ -74,6 +76,9 @@ func (d *Dialer) DialIPPort(ctx context.Context, network, address string) (net.C
 	}
 	if d.stack == nil {
 		return nil, ErrSessionUnavailable
+	}
+	if network == "udp" {
+		return d.stack.DialUDP(ctx, &net.UDPAddr{IP: ip.To4(), Port: port})
 	}
 	return d.stack.DialTCP(ctx, &net.TCPAddr{IP: ip.To4(), Port: port})
 }
@@ -109,7 +114,8 @@ func (d *Dialer) Dial(ctx context.Context, network, address string) (net.Conn, e
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if network != "tcp" && network != "tcp4" {
+	network = strings.TrimSuffix(network, "4")
+	if network != "tcp" && network != "udp" {
 		return nil, ErrUnsupportedNetwork
 	}
 	host, port, err := net.SplitHostPort(address)
@@ -137,7 +143,7 @@ func NewDialer(vpnStack stack.Stack, resolver *resolve.Resolver, resources []cli
 	return &Dialer{stack: vpnStack, resolver: resolver, ipResources: resources, resourceIndex: ipresource.New(resources)}
 }
 
-// NewTunnelDialer sends IPv4 TCP destinations through the VPN without a
+// NewTunnelDialer sends IPv4 TCP and UDP destinations through the VPN without a
 // resource ACL. It has no host-network or direct-connect fallback.
 func NewTunnelDialer(vpnStack stack.Stack, resolver *resolve.Resolver) *Dialer {
 	return &Dialer{stack: vpnStack, resolver: resolver, resourceFree: true}

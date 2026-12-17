@@ -221,7 +221,7 @@ func RunWorker(ctx context.Context, path string, input io.Reader, output, diagno
 			}
 		}
 	}()
-	endpoint, err := newDataEndpoint(bootstrap.Token)
+	endpoint, err := newSessionEndpoint(bootstrap.Token, f.generation.Load)
 	bootstrap.Token = ""
 	if err != nil {
 		return fail(2, err)

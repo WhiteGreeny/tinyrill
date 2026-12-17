@@ -129,15 +129,115 @@ function renderConnections() {
 function ruleDescription(rule) {
   const address = rule.domain || (rule.domain_suffix ? '*.' + rule.domain_suffix : '') || rule.cidr || '';
   const ports = rule.portsText ?? (rule.ports || []).join(', ');
-  return [address, ports ? '端口 ' + ports : ''].filter(Boolean).join(' · ') || '全部请求';
+  return [rule.protocol?.toUpperCase(), address, ports ? '端口 ' + ports : ''].filter(Boolean).join(' · ') || '全部请求';
+}
+const protocols = [['','不限'],['tcp','TCP'],['udp','UDP']];
+const dnsModes = [['off','保留系统 DNS'],['fake-ip','Fake-IP · 虚拟地址'],['redir-host','Redir-Host · 真实地址']];
+function renderTUN() {
+  const view = snapshot.tun;
+  if (!view) return;
+  const config = view.config, active = view.state === 'running';
+  const pending = ['starting','stopping'].includes(view.state);
+  const actions = [button('tun-edit', '编辑设置', {resource:'tun'})];
+  if (view.service && !active && !view.service.error) {
+    actions.push(view.service.installed
+      ? button('tun-uninstall', '卸载系统服务', {resource:'tun'})
+      : button('tun-install', '安装系统服务', {resource:'tun'}));
+  }
+  if (!active) actions.push(button('tun-recover', '检查恢复状态', {resource:'tun'}));
+  actions.push(button(active ? 'tun-stop' : 'tun-start', active ? '停止接管' : '开启接管', {resource:'tun', className:'btn btn-primary'}));
+  $('tunActions').innerHTML = pending ? '' : actions.join('');
+  const panel = $('tunStatus');
+  panel.replaceChildren(node('h2', active ? (view.error ? '系统接管异常' : '正在接管 IPv4 流量') : states[view.state] || view.state, 'group-name'));
+  if (view.error) panel.append(node('p', view.error, 'inline-error'));
+  const row = (label, value) => {
+    const line = node('div', undefined, 'kv-row');
+    line.append(node('span', label, 'kv-label'), node('span', value, 'kv-value mono'));
+    panel.append(line);
+  };
+  if (view.service) {
+    const service = view.service;
+    row('Windows 系统服务', service.error || (service.running ? '正在运行' : service.installed ? '已安装，按需启动' : '未安装'));
+    if (!service.installed && !service.error) panel.append(node('p', '首次开启时将校验 Wintun 官方压缩包并请求管理员授权。未找到本地压缩包时会自动下载。日常启停无需再次授权。', 'field-help'));
+    if (service.installed && (active || config.enabled)) panel.append(node('p', '卸载前请停止接管并关闭随管理器启动选项。', 'field-help'));
+  }
+  row('直连网卡', view.exit || '—');
+  row('DNS 模式', dnsModes.find(([mode]) => mode === config.dns.mode)?.[1] || config.dns.mode);
+  row('随管理器启动', config.enabled ? '是' : '否');
+  if (view.recovery) row('上次恢复', view.recovery === 'adapter released' ? '临时网卡已释放' : view.recovery);
+  const target = id => {
+    const g = snapshot.groups.find(g => g.config.id === id);
+    return id + '（默认出口 ' + (g?.config.default || 'REJECT') + (g?.config.disabled ? '，组已停用' : '') + '）';
+  };
+  (config.rules || []).forEach((rule, i) => row((i + 1) + '. ' + (rule.name || '系统规则'),
+    [rule.process_name, rule.process_path, ruleDescription(rule)].filter(Boolean).join(' · ') + ' → ' + target(rule.group)));
+  row('默认组', target(config.default_group));
+  if (view.gateways?.length) {
+    panel.append(node('p', '网关路径预览按已读取的配置推算。系统已有路由、实际 DNS 结果和认证后的节点选择可能改变路径。', 'field-help'));
+    for (const g of view.gateways) {
+      const via = g.group ? g.group + ' → ' + g.target : '等待实际目标地址';
+      const warning = g.target === g.connection ? ' · 网关指向自身，请调整规则' : g.error ? ' · ' + g.error : '';
+      row(g.connection, g.protocol.toUpperCase() + ' ' + g.address + ' → ' + via + warning);
+    }
+  }
+  panel.append(node('p', '系统规则按顺序选择连接组，再由组内规则选择出口。停用代理端口后，启用的组仍能处理系统流量。', 'field-help'));
+}
+function editTUN() {
+  const config = snapshot.tun.config;
+  const groups = snapshot.groups.map(({config:g}) => [g.id, g.id + ' · ' + g.default]);
+  const context = openModal({
+    type:'tun', title:'系统接管设置',
+    body:'<div class="form-grid">' + field('默认组', '<select class="field-select" name="defaultGroup"></select>') +
+      field('DNS 模式', '<select class="field-select" name="dnsMode"></select>') + '</div>' +
+      check('enabled', '随管理器启动系统接管', config.enabled) +
+      '<p class="field-help">更改 DNS 模式前请停止接管。应用识别目前支持 Windows。同一条规则的所有条件都必须满足。</p>' +
+      '<div class="rules-list" id="systemRules"></div><button type="button" class="btn btn-outline" id="addSystemRule">添加系统规则</button>',
+    submit: async current => {
+      const fields = current.form.elements;
+      const rules = [...$('systemRules').children].map(el => {
+        const rule = {};
+        for (const control of el.querySelectorAll('input,select')) {
+          rule[control.name] = control.name === 'ports' ? parsePorts(control.value) : control.value.trim();
+        }
+        return rule;
+      });
+      await command('tun', 'tun', {action:'save', config:{default_group:fields.defaultGroup.value,
+        enabled:fields.enabled.checked, dns:{mode:fields.dnsMode.value}, rules}});
+      toast('已保存系统接管设置');
+    }
+  });
+  setOptions(context.form.elements.defaultGroup, groups, config.default_group);
+  setOptions(context.form.elements.dnsMode, dnsModes, config.dns.mode);
+  const list = $('systemRules');
+  function add(rule) {
+    const el = node('div', undefined, 'rule-edit-fields');
+    const text = (key, label) => field(label, input(key, rule[key] || ''));
+    el.innerHTML = '<div class="form-grid">' + text('name','规则名称') +
+      field('连接组','<select class="field-select" name="group"></select>') +
+      text('process_name','进程名') + text('process_path','程序完整路径') +
+      text('domain','精确域名') + text('domain_suffix','域名后缀') +
+      text('cidr','IPv4 网段') + field('端口，用逗号分隔', input('ports', (rule.ports || []).join(','))) +
+      field('传输协议','<select class="field-select" name="protocol"></select>') + '</div>';
+    setOptions(el.querySelector('[name="group"]'), groups, rule.group || config.default_group);
+    setOptions(el.querySelector('[name="protocol"]'), protocols, rule.protocol || '');
+    const buttons = node('div', undefined, 'rule-edit-actions');
+    for (const [label, fn] of [['上移', () => el.previousElementSibling?.before(el)],
+      ['下移', () => el.nextElementSibling?.after(el)], ['移除', () => el.remove()]]) {
+      const control = node('button', label, 'btn btn-outline btn-sm');
+      control.type = 'button'; control.onclick = fn; buttons.append(control);
+    }
+    el.append(buttons); list.append(el);
+  }
+  (config.rules || []).forEach(add);
+  $('addSystemRule').onclick = () => add({});
 }
 function renderGroups() {
   $('groupsGrid').innerHTML = snapshot.groups.map(group => {
     const config = group.config, id = config.id, resource = 'group:' + id;
     const rules = config.rules || [];
     return `<article class="group-card" aria-label="${escapeHTML(id)}">
-      <div class="group-card-head"><div class="group-title-wrap"><h2 class="group-name mono">${escapeHTML(id)}</h2><span class="group-status"><span class="status-dot ${stateClass(group.state)}"></span>${escapeHTML(states[group.state] || group.state)}</span></div>
-        <div class="group-actions">${button('group-edit', '编辑', {id, resource})}${button(group.state === 'stopped' ? 'group-start' : 'group-stop', group.state === 'stopped' ? '启动入口' : '停止入口', {id, className:'btn btn-outline btn-sm', resource})}${id === 'default' ? '' : button('group-remove', '移除连接组', {id, icon:icons.trash, className:'btn-icon btn-danger-ghost', resource})}</div>
+      <div class="group-card-head"><div class="group-title-wrap"><h2 class="group-name mono">${escapeHTML(id)}</h2><span class="group-status"><span class="status-dot ${stateClass(group.state)}"></span>${escapeHTML(group.enabled && group.state === 'stopped' ? '已启用，无代理监听' : states[group.state] || group.state)}${group.tun ? ' · 系统接管' : ''}</span></div>
+        <div class="group-actions">${button('group-edit', '编辑', {id, resource})}${button(!group.enabled ? 'group-start' : 'group-stop', !group.enabled ? '启用组' : '停用组', {id, className:'btn btn-outline btn-sm', resource})}${id === 'default' ? '' : button('group-remove', '移除连接组', {id, icon:icons.trash, className:'btn-icon btn-danger-ghost', resource})}</div>
       </div>
       ${group.error ? `<p class="inline-error">${escapeHTML(group.error)}</p>` : ''}
       <div class="kv-list">${['socks5', 'http'].map(kind => `<div class="kv-row"><span class="kv-label">${kind === 'socks5' ? 'SOCKS5' : 'HTTP'} 代理</span><div class="kv-value">${config.listen[kind] ? `<button type="button" class="copyable-addr mono" data-action="copy" data-copy="${escapeHTML(config.listen[kind])}" title="点击复制">${escapeHTML(config.listen[kind])} ${icons.copy}</button>` : '<span class="muted">已关闭</span>'}</div></div>`).join('')}
@@ -160,10 +260,10 @@ function renderSnapshot() {
   $('daemonText').textContent = ['ready', 'stopped'].includes(summary) ? `${ready}/${snapshot.connections.length} 就绪` : label;
   $('daemonText').parentElement.title = `${label} · ${ready} / ${snapshot.connections.length} 个连接已就绪`;
   $('daemonDot').className = 'status-dot ' + stateClass(summary);
-  const signature = JSON.stringify([snapshot.connections, snapshot.groups]);
+  const signature = JSON.stringify([snapshot.connections, snapshot.groups, snapshot.tun]);
   if (signature !== renderedSnapshot) {
     renderedSnapshot = signature;
-    renderConnections(); renderGroups();
+    renderConnections(); renderGroups(); renderTUN();
     setOptions($('logConnSelect'), [['', '全部连接'], ...snapshot.connections.map(connection => [connection.config.id, connection.config.id])]);
     setOptions($('logGroupSelect'), [['', '全部连接组'], ...snapshot.groups.map(group => [group.config.id, group.config.id])]);
   }
@@ -214,7 +314,7 @@ function connectionAction(id, action, extra = {}) {
 }
 function groupAction(id, action) { return command('group:' + id, 'group-action', {id, action}); }
 function switchView(view) {
-  if (!['connections', 'groups', 'logs'].includes(view)) return;
+  if (!['connections', 'groups', 'tun', 'logs'].includes(view)) return;
   currentView = view;
   document.querySelectorAll('.view-section').forEach(section => section.classList.toggle('active', section.id === 'view-' + view));
   document.querySelectorAll('.nav-tab').forEach(tab => {
@@ -485,7 +585,7 @@ function updateTargets(context) {
   if (changed) $('targetNote').hidden = false;
 }
 function ruleKind(rule) {
-  return rule.domain_suffix ? 'domain_suffix' : rule.cidr ? 'cidr' : rule.domain || !rule.ports?.length ? 'domain' : 'ports';
+  return rule.domain_suffix ? 'domain_suffix' : rule.cidr ? 'cidr' : rule.domain || (!rule.ports?.length && !rule.protocol) ? 'domain' : 'ports';
 }
 function parsePorts(value) {
   if (!value.trim()) return [];
@@ -504,16 +604,19 @@ function renderRuleList(context) {
       editor.innerHTML = `${field('规则名称（可选）', '<input class="field-input mono" data-field="name">')}
         <div class="form-grid">${field('匹配方式', '<select class="field-select" data-field="type"></select>')}${field('地址条件', '<input class="field-input mono" data-field="value">')}</div>
         <div class="form-grid">${field('端口', '<input class="field-input mono" data-field="ports" placeholder="80,443；留空不限">')}${field('转发目标', '<select class="field-select mono" data-field="target"></select>')}</div>
+        ${field('传输协议', '<select class="field-select" data-field="protocol"></select>')}
         <div class="rule-edit-actions"><button type="button" class="btn btn-ghost btn-sm" data-rule-action="up" ${index === 0 ? 'disabled' : ''}>上移</button><button type="button" class="btn btn-ghost btn-sm" data-rule-action="down" ${index === context.rules.length - 1 ? 'disabled' : ''}>下移</button><button type="button" class="btn btn-outline btn-sm" data-rule-action="edit">收起</button></div>`;
       const controls = {};
-      for (const key of ['name','type','value','ports','target']) controls[key] = editor.querySelector(`[data-field="${key}"]`);
+      for (const key of ['name','type','value','ports','target','protocol']) controls[key] = editor.querySelector(`[data-field="${key}"]`);
       controls.name.value = rule.name || '';
       controls.value.value = rule.domain || rule.domain_suffix || rule.cidr || '';
       controls.ports.value = rule.portsText ?? (rule.ports || []).join(',');
-      setOptions(controls.type, [['domain','精确域名'],['domain_suffix','域名后缀'],['cidr','IPv4 网段'],['ports','仅匹配端口']], rule.editKind || ruleKind(rule));
+      setOptions(controls.type, [['domain','精确域名'],['domain_suffix','域名后缀'],['cidr','IPv4 网段'],['ports','端口或协议']], rule.editKind || ruleKind(rule));
       setOptions(controls.target, targetChoices(context), rule.target);
+      setOptions(controls.protocol, protocols, rule.protocol || '');
       const sync = () => {
         rule.name = controls.name.value;
+        rule.protocol = controls.protocol.value;
         rule.domain = ''; rule.domain_suffix = ''; rule.cidr = '';
         const kind = controls.type.value;
         if (kind !== 'ports') rule[kind] = controls.value.value;
@@ -522,7 +625,7 @@ function renderRuleList(context) {
         rule.target = controls.target.value;
         controls.value.disabled = kind === 'ports';
         controls.value.required = kind !== 'ports';
-        controls.ports.required = kind === 'ports';
+        controls.ports.required = kind === 'ports' && !rule.protocol;
       };
       editor.addEventListener('input', sync); editor.addEventListener('change', sync);
       sync(); root.append(editor);
@@ -575,10 +678,10 @@ function editGroup(id) {
       const fields = current.form.elements;
       const rules = current.rules.map((rule, index) => {
         const kind = rule.editKind || ruleKind(rule);
-        const result = {name:(rule.name || '').trim(), domain:'', domain_suffix:'', cidr:'', ports:parsePorts(rule.portsText ?? (rule.ports || []).join(',')), target:rule.target};
+        const result = {protocol:rule.protocol || '', name:(rule.name || '').trim(), domain:'', domain_suffix:'', cidr:'', ports:parsePorts(rule.portsText ?? (rule.ports || []).join(',')), target:rule.target};
         if (kind !== 'ports') result[kind] = (rule[kind] || '').trim();
         if (kind !== 'ports' && !result[kind]) throw Error('规则 ' + (index + 1) + ' 需要填写地址条件。');
-        if (kind === 'ports' && !result.ports.length) throw Error('规则 ' + (index + 1) + ' 需要至少一个端口。');
+        if (kind === 'ports' && !result.ports.length && !result.protocol) throw Error('规则 ' + (index + 1) + ' 需要至少一个端口。');
         return result;
       });
       await command('group:' + fields.id.value, 'groups', {id:fields.id.value.trim(), listen:{socks5:fields.socks5.value.trim(), http:fields.http.value.trim()}, members:selectedMembers(current), rules, default:fields.default.value, disabled:group.disabled});
@@ -726,7 +829,7 @@ function renderLogs() {
   renderedLogs = signature;
   const root = $('logsBody');
   root.innerHTML = records.map(record => {
-    const route = [record.group || '—', record.rule || '—'].join(' / ');
+    const route = [record.source, record.protocol, record.process, record.system_rule, record.group, record.rule].filter(Boolean).join(' / ') || '—';
     return `<div class="log-line"><span class="log-ts">${escapeHTML(timeText(record.at))}</span><span><span class="log-tag" title="${escapeHTML(record.connection || '后台管理')}">${escapeHTML(record.connection || '后台管理')}</span></span><span class="log-route" title="${escapeHTML(route)}">${escapeHTML(route)}</span><span class="log-target" title="${escapeHTML(record.target || '—')}">${escapeHTML(record.target || '—')}</span><span class="${errorLog(record) ? 'log-msg-err' : /\b(?:ready|listening|opened)\b/.test(record.message) ? 'log-msg-ok' : 'log-msg-info'}">${escapeHTML(record.message)}</span></div>`;
   }).join('') || `<div class="log-empty">${!logsLoaded ? '正在加载日志…' : '暂无匹配的日志记录'}</div>`;
 }
@@ -757,7 +860,7 @@ async function loadLogs(force = false) {
   try { await promise; } finally { if (logRequest?.promise === promise) logRequest = null; }
 }
 function logsText(records) {
-  return records.map(record => [timeText(record.at), record.connection && '连接=' + record.connection, record.group && '组=' + record.group, record.rule && '规则=' + record.rule, record.target && '目标=' + record.target, record.message].filter(Boolean).join('  ')).join('\n');
+  return records.map(record => [timeText(record.at), record.source, record.protocol, record.process, record.system_rule, record.connection && '连接=' + record.connection, record.group && '组=' + record.group, record.rule && '规则=' + record.rule, record.target && '目标=' + record.target, record.message].filter(Boolean).join('  ')).join('\n');
 }
 
 async function handleAction(control) {
@@ -767,6 +870,14 @@ async function handleAction(control) {
     case 'theme': setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'); break;
     case 'refresh': await refresh(true); if (currentView === 'logs') await loadLogs(true); break;
     case 'register': registerConnection(); break;
+    case 'tun-edit': editTUN(); break;
+    case 'tun-install': confirmAction('安装系统服务', '安装程序将校验 Wintun 官方压缩包，将服务副本保存到 Program Files，并请求 Windows 管理员授权。安装后仍需手动开启接管。', '安装', () => command('tun', 'tun', {action:'install'})); break;
+    case 'tun-uninstall':
+      if (snapshot.tun.config.enabled) throw Error('请先在编辑设置中取消“随管理器启动系统接管”。');
+      confirmAction('卸载系统服务', 'Windows 将请求管理员授权以移除 tinyrill 的服务和服务目录。客户配置、代理入口及共享的 Wintun 驱动会保留。', '卸载', () => command('tun', 'tun', {action:'uninstall'})); break;
+    case 'tun-start': confirmAction('开启系统接管', (snapshot.tun.service && !snapshot.tun.service.installed ? '首次启用将安装 Windows 系统服务，需要管理员授权。' : '') + '默认组为 ' + snapshot.tun.config.default_group + '。开启后，未设置代理的应用和 VPN 网关也会按系统规则分流，请先确认各组默认出口。', '开启', () => command('tun', 'tun', {action:'start'})); break;
+    case 'tun-stop': await command('tun', 'tun', {action:'stop'}); break;
+    case 'tun-recover': await command('tun', 'tun', {action:'recover'}); break;
     case 'group-new': editGroup(); break;
     case 'group-edit': editGroup(id); break;
     case 'show-groups': switchView('groups'); break;

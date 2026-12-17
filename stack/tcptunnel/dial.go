@@ -17,5 +17,5 @@ func (s *Stack) DialTCP(ctx context.Context, addr *net.TCPAddr) (net.Conn, error
 }
 
 func (s *Stack) DialUDP(ctx context.Context, addr *net.UDPAddr) (net.Conn, error) {
-	return nil, fmt.Errorf("not implemented")
+	return nil, fmt.Errorf("UDP is unavailable on the EC TCP-only tunnel")
 }

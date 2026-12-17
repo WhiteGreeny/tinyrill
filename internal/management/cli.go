@@ -16,7 +16,9 @@ import (
 
 	"github.com/mythologyli/zju-connect/client/authchallenge"
 	"github.com/mythologyli/zju-connect/configs"
+	"github.com/mythologyli/zju-connect/internal/hostnet"
 	"github.com/mythologyli/zju-connect/internal/securefile"
+	"github.com/mythologyli/zju-connect/internal/state"
 	"github.com/mythologyli/zju-connect/internal/terminal"
 )
 
@@ -33,6 +35,9 @@ const Help = `Background management:
     Use =false to disable a profile switch for this run.
   tinyrill connection auth|remove --id ID
   tinyrill connection auto-connect --id ID --enabled true|false
+  tinyrill tun start|stop|status|recover
+  tinyrill tun put --file tun.yaml
+  tinyrill tun install|uninstall          (Windows service)
   tinyrill group list
   tinyrill group put --file group.yaml
   tinyrill group start|stop|remove --id ID
@@ -50,7 +55,7 @@ func RunCLI(ctx context.Context, args []string, out, diagnostic io.Writer, versi
 	}
 	command := args[0]
 	switch command {
-	case "manager", "connection", "group", "logs", "tray", "autostart", "internal-worker":
+	case "manager", "tun", "connection", "group", "logs", "tray", "autostart", "internal-worker":
 	default:
 		return 0, false
 	}
@@ -148,8 +153,51 @@ func RunCLI(ctx context.Context, args []string, out, diagnostic io.Writer, versi
 		}
 		return fail(errors.New("tray expects start or run"))
 	}
+	if command == "tun" && (action == "status" || action == "recover" || action == "install" || action == "uninstall") {
+		// A stale endpoint file after a crash cannot prove a manager is alive.
+		lock, lockErr := state.Acquire(dir)
+		if lockErr == nil {
+			defer lock.Close()
+			view := TUNView{State: "stopped"}
+			switch action {
+			case "recover":
+				if err := hostnet.Recovered(); err != nil {
+					return fail(err)
+				}
+				view.Recovery = "adapter released"
+			case "status", "uninstall":
+				cfg, loadErr := configs.LoadManager(filepath.Join(dir, "manager.yaml"))
+				if errors.Is(loadErr, os.ErrNotExist) {
+					cfg = configs.DefaultManager()
+				} else if loadErr != nil {
+					return fail(loadErr)
+				}
+				view.Config = cfg.TUN
+				view.Defaults = make(map[string]string)
+				for _, g := range cfg.Groups {
+					if cfg.TUN.Uses(g.ID) {
+						view.Defaults[g.ID] = g.Default
+					}
+				}
+				if action == "uninstall" && cfg.TUN.Enabled {
+					return fail(errors.New("disable tun.enabled before removing the Windows service"))
+				}
+			}
+			if action == "install" || action == "uninstall" {
+				if err := hostnet.ChangeService(action); err != nil {
+					return fail(err)
+				}
+			}
+			view.Service = hostnet.ServiceStatus()
+			_ = json.NewEncoder(out).Encode(view)
+			return 0, true
+		}
+		if !errors.Is(lockErr, state.ErrLocked) {
+			return fail(lockErr)
+		}
+	}
 	var client *Client
-	if command == "manager" && (action == "start" || action == "import") || command == "connection" && action == "add" {
+	if command == "tun" && action == "start" || command == "manager" && (action == "start" || action == "import") || command == "connection" && action == "add" {
 		client, err = EnsureRunning(ctx, dir)
 	} else {
 		client, err = Connect(dir)
@@ -158,6 +206,36 @@ func RunCLI(ctx context.Context, args []string, out, diagnostic io.Writer, versi
 		return fail(err)
 	}
 	defer client.Close()
+	if command == "tun" {
+		var view TUNView
+		switch action {
+		case "status":
+			err = client.Call(ctx, http.MethodGet, "/api/tun", nil, &view)
+		case "put", "start", "stop", "recover", "install", "uninstall":
+			req := tunRequest{Action: action}
+			if action == "put" {
+				if *file == "" {
+					return fail(errors.New("--file is required"))
+				}
+				data, readErr := securefile.ReadLimited(*file, configs.MaxConfigBytes)
+				if readErr != nil {
+					return fail(readErr)
+				}
+				req.Action, req.Config = "save", &configs.TUN{}
+				if err = configs.DecodeStrict(data, req.Config); err != nil {
+					return fail(err)
+				}
+			}
+			err = client.Call(ctx, http.MethodPost, "/api/tun", req, &view)
+		default:
+			return fail(errors.New("tun expects start, stop, status, recover, put, install or uninstall"))
+		}
+		if err != nil {
+			return fail(err)
+		}
+		_ = json.NewEncoder(out).Encode(view)
+		return 0, true
+	}
 	printSnapshot := func() (int, bool) {
 		snapshot, err := client.Snapshot(ctx)
 		if err != nil {

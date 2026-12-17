@@ -22,6 +22,7 @@ const (
 )
 
 type Manager struct {
+	TUN           TUN                 `yaml:"tun" json:"tun"`
 	SchemaVersion int                 `yaml:"schema_version" json:"schema_version"`
 	Connections   []ManagedConnection `yaml:"connections" json:"connections"`
 	Groups        []Group             `yaml:"groups" json:"groups"`
@@ -47,6 +48,7 @@ type Group struct {
 // Non-empty match fields in one rule are combined with AND. CIDR rules inspect
 // only an IP supplied by the requester; routing never resolves names.
 type Rule struct {
+	Protocol     string `yaml:"protocol" json:"protocol"`
 	Name         string `yaml:"name" json:"name"`
 	Domain       string `yaml:"domain" json:"domain"`
 	DomainSuffix string `yaml:"domain_suffix" json:"domain_suffix"`
@@ -62,7 +64,7 @@ type LogRetention struct {
 }
 
 func DefaultManager() Manager {
-	return Manager{SchemaVersion: 1, Logs: LogRetention{MaxSizeMB: 4, Files: 3, KeepDays: 7},
+	return Manager{SchemaVersion: 1, TUN: TUN{DefaultGroup: "default", DNS: TUNDNS{Mode: "off"}}, Logs: LogRetention{MaxSizeMB: 4, Files: 3, KeepDays: 7},
 		Groups: []Group{{ID: "default", Listen: Listen{SOCKS5: "127.0.0.1:1080", HTTP: "127.0.0.1:1081"}, Default: Reject}}}
 }
 
@@ -161,36 +163,11 @@ func (m *Manager) Validate() error {
 		}
 		for j := range g.Rules {
 			r := &g.Rules[j]
-			if !validTarget(r.Target) || len(r.Name) > 128 || (r.Domain == "" && r.DomainSuffix == "" && r.CIDR == "" && len(r.Ports) == 0) {
+			if !validTarget(r.Target) || len(r.Name) > 128 || (r.Domain == "" && r.DomainSuffix == "" && r.CIDR == "" && len(r.Ports) == 0 && r.Protocol == "") {
 				return fmt.Errorf("group %s rule %d needs a match and a valid target", g.ID, j+1)
 			}
-			if r.Domain != "" && r.DomainSuffix != "" || r.CIDR != "" && (r.Domain != "" || r.DomainSuffix != "") {
-				return fmt.Errorf("group %s rule %d must choose one address match", g.ID, j+1)
-			}
-			for _, domain := range []*string{&r.Domain, &r.DomainSuffix} {
-				if *domain == "" {
-					continue
-				}
-				*domain = strings.ToLower(strings.TrimSuffix(*domain, "."))
-				server, err := NormalizeServer(*domain)
-				if err != nil || net.ParseIP(*domain) != nil || server != net.JoinHostPort(*domain, "443") {
-					return fmt.Errorf("group %s rule %d has an invalid domain", g.ID, j+1)
-				}
-			}
-			if r.CIDR != "" {
-				prefix, err := netip.ParsePrefix(r.CIDR)
-				if err != nil || !prefix.Addr().Is4() {
-					return fmt.Errorf("group %s rule %d requires an IPv4 CIDR", g.ID, j+1)
-				}
-				r.CIDR = prefix.Masked().String()
-			}
-			if len(r.Ports) > 64 {
-				return errors.New("a rule supports at most 64 ports")
-			}
-			for _, port := range r.Ports {
-				if port < 1 || port > 65535 {
-					return errors.New("rule ports must be 1–65535")
-				}
+			if err := validateMatch(g.ID, j+1, r); err != nil {
+				return err
 			}
 		}
 		for _, address := range []string{g.Listen.HTTP, g.Listen.SOCKS5} {
@@ -210,6 +187,41 @@ func (m *Manager) Validate() error {
 	}
 	if !groups["default"] {
 		return errors.New("the default group is required")
+	}
+	return m.validateTUN(groups)
+}
+
+func validateMatch(group string, index int, r *Rule) error {
+	if r.Protocol != "" && r.Protocol != "tcp" && r.Protocol != "udp" {
+		return fmt.Errorf("group %s rule %d requires tcp or udp", group, index)
+	}
+	if r.Domain != "" && r.DomainSuffix != "" || r.CIDR != "" && (r.Domain != "" || r.DomainSuffix != "") {
+		return fmt.Errorf("group %s rule %d must choose one address match", group, index)
+	}
+	for _, domain := range []*string{&r.Domain, &r.DomainSuffix} {
+		if *domain == "" {
+			continue
+		}
+		*domain = strings.ToLower(strings.TrimSuffix(*domain, "."))
+		server, err := NormalizeServer(*domain)
+		if err != nil || net.ParseIP(*domain) != nil || server != net.JoinHostPort(*domain, "443") {
+			return fmt.Errorf("group %s rule %d has an invalid domain", group, index)
+		}
+	}
+	if r.CIDR != "" {
+		prefix, err := netip.ParsePrefix(r.CIDR)
+		if err != nil || !prefix.Addr().Is4() {
+			return fmt.Errorf("group %s rule %d requires an IPv4 CIDR", group, index)
+		}
+		r.CIDR = prefix.Masked().String()
+	}
+	if len(r.Ports) > 64 {
+		return errors.New("a rule supports at most 64 ports")
+	}
+	for _, port := range r.Ports {
+		if port < 1 || port > 65535 {
+			return errors.New("rule ports must be 1–65535")
+		}
 	}
 	return nil
 }

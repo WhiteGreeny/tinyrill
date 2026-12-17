@@ -43,6 +43,20 @@ func TestMatchesIPResourcePreservesRangePortAndProtocolRules(t *testing.T) {
 	}
 }
 
+func TestUDPUsesMatchingResource(t *testing.T) {
+	s := &capturingStack{}
+	addr := net.IPv4(10, 0, 0, 7)
+	d := NewDialer(s, nil, []client.IPResource{{
+		IPMin: addr, IPMax: addr, Protocol: "udp", PortMin: 53, PortMax: 53,
+	}})
+	if _, err := d.Dial(t.Context(), "udp4", "10.0.0.7:53"); err != nil || s.calls != 1 {
+		t.Fatalf("UDP denied: %v", err)
+	}
+	if _, err := d.Dial(t.Context(), "tcp", "10.0.0.7:53"); !errors.Is(err, ErrACLDenied) || s.calls != 1 {
+		t.Fatal("UDP resource permitted TCP")
+	}
+}
+
 func TestDialIPPortSelectsMatchingDomainResource(t *testing.T) {
 	resources := []client.DomainResource{
 		{PortMin: 443, PortMax: 443, Protocol: "tcp", AppID: "https"},
@@ -98,7 +112,7 @@ type capturingStack struct {
 	ipResource     client.IPResource
 }
 
-func TestResourceFreeTunnelRemainsTCPIPv4AndHasNoFallback(t *testing.T) {
+func TestResourceFreeTunnelRemainsIPv4AndHasNoFallback(t *testing.T) {
 	s := &capturingStack{}
 	d := NewTunnelDialer(s, nil)
 	if _, err := d.Dial(context.Background(), "tcp", "203.0.113.15:8080"); err != nil || s.calls != 1 {
@@ -111,7 +125,7 @@ func TestResourceFreeTunnelRemainsTCPIPv4AndHasNoFallback(t *testing.T) {
 		network, address string
 		want             error
 	}{
-		{"udp", "203.0.113.15:53", ErrUnsupportedNetwork},
+		{"icmp", "203.0.113.15:53", ErrUnsupportedNetwork},
 		{"tcp", "[2001:db8::1]:443", ErrAddressFamily},
 		{"tcp", "internal.example:443", resolve.ErrNoVPNDNS},
 	} {
@@ -153,6 +167,7 @@ func (s *capturingStack) DialTCP(ctx context.Context, _ *net.TCPAddr) (net.Conn,
 	return nil, nil
 }
 func (s *capturingStack) DialUDP(context.Context, *net.UDPAddr) (net.Conn, error) {
+	s.calls++
 	return nil, nil
 }
 
@@ -170,7 +185,7 @@ func TestBusinessDialFailsClosed(t *testing.T) {
 		{"tcp", "10.0.0.1:80", ErrACLDenied},
 		{"tcp", "[::1]:443", ErrAddressFamily},
 		{"tcp", "private.invalid:443", resolve.ErrNoVPNDNS},
-		{"udp", "10.0.0.1:443", ErrUnsupportedNetwork},
+		{"udp", "10.0.0.1:443", ErrACLDenied},
 		{"tcp", "10.0.0.1:0", nil},
 		{"tcp", "10.0.0.1:65536", nil},
 		{"tcp", "invalid", nil},

@@ -142,7 +142,8 @@ func (m *Manager) startWithOptions(id string, userRequest bool, overrides config
 	}
 	m.mu.Lock()
 	c.worker, c.challenge, c.submitted = w, nil, false
-	c.view.Protocol, c.view.Error = p.Protocol, ""
+	c.setProfile(p)
+	c.view.Error = ""
 	c.view.Status = instance.Status{SchemaVersion: 1, Customer: id, State: "starting", PID: cmd.Process.Pid, At: time.Now().UTC()}
 	m.mu.Unlock()
 	var readers sync.WaitGroup
@@ -471,6 +472,11 @@ func (m *Manager) startAutomatic() {
 		stopped[id] = value
 	}
 	m.mu.RUnlock()
+	if config.TUN.Enabled {
+		if err := m.startTUN(); err != nil {
+			return
+		}
+	}
 	for _, c := range config.Connections {
 		if c.AutoConnect && !stopped[c.ID] {
 			_ = m.startConnection(c.ID, false)
@@ -482,6 +488,7 @@ func (m *Manager) close() {
 	m.cancel()
 	m.opMu.Lock()
 	defer m.opMu.Unlock()
+	_ = m.stopTUN(nil)
 	m.mu.RLock()
 	var ids []string
 	var listeners []*service.Listeners

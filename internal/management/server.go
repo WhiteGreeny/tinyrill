@@ -140,6 +140,19 @@ func (m *Manager) handler(endpoint Endpoint) http.Handler {
 			return
 		}
 		switch r.Method + " " + r.URL.Path {
+		case "GET /api/tun":
+			jsonResponse(w, m.snapshot().TUN)
+		case "POST /api/tun":
+			var request tunRequest
+			if err := decodeRequest(w, r, &request); err != nil {
+				apiError(w, err)
+				return
+			}
+			if err := m.tunAction(request); err != nil {
+				apiError(w, err)
+				return
+			}
+			jsonResponse(w, m.snapshot().TUN)
 		case "GET /api/status":
 			jsonResponse(w, m.snapshot())
 		case "GET /api/resources":

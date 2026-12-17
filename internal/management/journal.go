@@ -16,6 +16,10 @@ import (
 )
 
 type LogRecord struct {
+	Source     string    `json:"source,omitempty"`
+	Protocol   string    `json:"protocol,omitempty"`
+	Process    string    `json:"process,omitempty"`
+	SystemRule string    `json:"system_rule,omitempty"`
 	Sequence   uint64    `json:"sequence"`
 	At         time.Time `json:"at"`
 	Connection string    `json:"connection,omitempty"`
@@ -101,6 +105,7 @@ func (j *journal) add(record LogRecord) {
 	j.sequence++
 	record.Sequence, record.At = j.sequence, time.Now().UTC()
 	record.Message = log.Redact(record.Message)
+	record.SystemRule, record.Process = log.Redact(record.SystemRule), log.Redact(record.Process)
 	record.Rule, record.Target = log.Redact(record.Rule), log.Redact(record.Target)
 	j.remember(record)
 	if j.file == nil {

@@ -217,6 +217,17 @@ func TestManagementAPIRejectsUnauthorizedOriginsAndReplayedAuth(t *testing.T) {
 	}
 }
 
+// A read deadline expiring does not prove that the worker closed the stream.
+func requireSessionClosed(t *testing.T, conn net.Conn) {
+	t.Helper()
+	if err := conn.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Read(make([]byte, 65535)); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("expected the retired session to close the connection, got %v", err)
+	}
+}
+
 func TestPrivateDataTransportPreservesTargetAndRetiresSession(t *testing.T) {
 	token := rand.Text()
 	e, err := newDataEndpoint(token)
@@ -252,9 +263,7 @@ func TestPrivateDataTransportPreservesTargetAndRetiresSession(t *testing.T) {
 		t.Fatalf("relay: %q %v", data, err)
 	}
 	e.Clear()
-	if _, err := conn.Read(data); err == nil {
-		t.Fatal("old session stream survived Clear")
-	}
+	requireSessionClosed(t, conn)
 	if c, err := dialData(ctx, e.listener.Addr().String(), token, "tcp", "private.invalid:443"); err == nil {
 		c.Close()
 		t.Fatal("unavailable session accepted a stream")

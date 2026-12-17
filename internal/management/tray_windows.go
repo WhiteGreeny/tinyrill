@@ -171,6 +171,14 @@ func runManagerTray(m *Manager, endpoint Endpoint, ready chan<- struct{}) error 
 		addAction := func(menu uintptr, label string, fn func() error) {
 			add(menu, label, func() { runAction(fn) })
 		}
+		if current.TUN.State == "running" {
+			addAction(menu, "停止系统接管 · "+current.TUN.Exit, func() error { return m.tunAction(tunRequest{Action: "stop"}) })
+		} else {
+			if current.TUN.Error != "" {
+				appendMenu(menu, 2, 0, "系统接管失败 · "+current.TUN.Error)
+			}
+			addAction(menu, "开启系统接管 · "+current.TUN.Config.DefaultGroup, func() error { return m.tunAction(tunRequest{Action: "start"}) })
+		}
 		for _, g := range current.Groups {
 			sub, _, _ := trayUser32.NewProc("CreatePopupMenu").Call()
 			appendMenu(sub, 2, 0, "SOCKS5: "+emptyAddress(g.Config.Listen.SOCKS5))

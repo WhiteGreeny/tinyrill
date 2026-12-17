@@ -26,6 +26,7 @@
           <button type="button" class="nav-tab" data-action="view" data-view="groups">
             连接组 <span class="tab-count" id="tabGroupCount">—</span>
           </button>
+          <button type="button" class="nav-tab" data-action="view" data-view="tun">系统接管</button>
           <button type="button" class="nav-tab" data-action="view" data-view="logs">日志</button>
         </nav>
       </div>
@@ -78,6 +79,17 @@
         </div>
       </div>
       <div class="groups-grid" id="groupsGrid"></div>
+    </section>
+
+    <section id="view-tun" class="view-section">
+      <div class="page-header">
+        <div>
+          <h1 class="page-title">系统接管</h1>
+          <p class="page-subtitle">接管遵循默认路由的 IPv4 TCP 和 UDP 流量。更具体的系统路由仍优先。</p>
+        </div>
+        <div class="page-actions" id="tunActions"></div>
+      </div>
+      <div class="group-card" id="tunStatus" aria-live="polite"></div>
     </section>
 
     <section id="view-logs" class="view-section">

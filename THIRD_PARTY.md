@@ -10,6 +10,8 @@ OpenVPN 的 TLS 代码保留 [MetaCubeX/tls v0.1.9](https://github.com/MetaCubeX
 
 OpenVPN 的 LZO 收发直接使用已存在于依赖树中的 [rasky/go-lzo](https://github.com/rasky/go-lzo/tree/96a758eda86e)，固定版本 `v0.0.0-20200203143853-96a758eda86e`。该模块的 README 声明 GPLv2，原许可全文为模块内 `LICENSE.gpl`，随依赖许可收集流程保留。
 
+Windows 系统接管使用 `golang.zx2c4.com/wintun` 和 `golang.zx2c4.com/wireguard/windows/tunnel/winipcfg` 操作虚拟网卡及其网络设置。Go 模块版本记录在 `go.mod` 中。仓库未随附 `wintun.dll`。安装 Windows TUN 服务时，程序从本地或 [Wintun 官网](https://www.wintun.net/) 获取 `wintun-0.14.1.zip`，检查 SHA-256 是否为 `07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51`，将对应架构的 DLL 及原始许可证 `WINTUN-LICENSE.txt` 一并安装到服务目录。
+
 仓库内保留的 TCP 线路探测代码还带有 `internal/ping/LICENSE`（MIT，Copyright (c) 2017 Cloverstd）。发布脚本将该声明、`internal/ovpnwire` 和 `internal/compat/legacytls` 的 `LICENSE` / `UPSTREAM.md` 收录到验证包的 `licenses/embedded/`，同时合并进运行包与镜像的许可声明。
 
 `go.mod` / `go.sum` 固定依赖与校验值，其中 netaddr 显式替换到其维护仓库。发布脚本生成含依赖版本和许可证检测证据的 `sbom.cdx.json`、实际二进制的 `build-info.txt`，放入同平台验证包；对应源码独立为 `tinyrill-<version>-source.tar.gz`。验证包的 `licenses/` 提供 Go 及模块原始许可证/NOTICE，`index.json` 记录模块、实际来源及版本；运行包逐字节合并这些声明为 `THIRD_PARTY_NOTICES.txt`。三类产物由 `provenance.json` 中的提交与 SHA256 关联。许可证自动检测结果可能不完整；对外分发前应检查 SBOM 中未识别项目并保留所需声明。

@@ -1,0 +1,16 @@
+# 用于 tinyrill tun put --file examples/tun.yaml
+# 先创建 internet 和 office 两个组，组内规则示例见 docs/tun.md。
+enabled: false
+default_group: internet
+dns:
+  mode: fake-ip
+rules:
+  - name: alpha-gateway
+    domain: vpn.alpha.example
+    group: internet
+  - name: alpha-domains
+    domain_suffix: alpha.example
+    group: office
+  - name: office-network
+    cidr: 10.30.0.0/16
+    group: office

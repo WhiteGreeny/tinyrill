@@ -999,3 +999,19 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--border-focus); 
 .auth-message { white-space: pre-wrap; overflow-wrap: anywhere; }
 #authContent { display: flex; flex-direction: column; gap: 16px; }
 .auth-link { text-decoration: underline; text-underline-offset: 3px; }
+
+#tunStatus .kv-label { max-width: 42%; }
+#tunStatus .kv-label, #tunStatus .kv-value { overflow-wrap: anywhere; }
+#tunActions { flex-wrap: wrap; }
+#systemRules .rule-edit-fields { border: 1px solid var(--border-hairline); padding: 14px; border-radius: 8px; }
+@media (max-width: 860px) {
+  .topbar { height: 100px; }
+  .topbar-inner { height: 56px; }
+  .nav-divider { display: none; }
+  .nav-tabs { position: absolute; inset: 56px 0 0; height: 44px; padding: 0 12px; overflow-x: auto; }
+  .nav-tab { flex-shrink: 0; }
+  #view-tun .page-header { flex-direction: column; align-items: flex-start; gap: 16px; }
+}
+@media (max-width: 480px) {
+  #systemRules .form-grid { grid-template-columns: minmax(0, 1fr); }
+}

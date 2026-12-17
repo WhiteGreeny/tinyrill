@@ -41,8 +41,8 @@ func Connect(dir string) (*Client, error) {
 	if err != nil || host != "127.0.0.1" || port == "" {
 		return nil, errors.New("manager endpoint must be loopback")
 	}
-	transport := &http.Transport{Proxy: nil, DialContext: (&net.Dialer{Timeout: 3 * time.Second}).DialContext, ResponseHeaderTimeout: time.Minute, IdleConnTimeout: 15 * time.Second}
-	return &Client{Endpoint: endpoint, http: &http.Client{Transport: transport, Timeout: time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
+	transport := &http.Transport{Proxy: nil, DialContext: (&net.Dialer{Timeout: 3 * time.Second}).DialContext, IdleConnTimeout: 15 * time.Second}
+	return &Client{Endpoint: endpoint, http: &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
 }
 
 func (c *Client) Close() { c.http.CloseIdleConnections() }
@@ -56,6 +56,13 @@ func (c *Client) Call(ctx context.Context, method, path string, body, result any
 		}
 		reader = bytes.NewReader(data)
 	}
+	timeout := time.Minute
+	if method == http.MethodPost && path == "/api/tun" {
+		// First activation may wait for a download and a Windows UAC prompt.
+		timeout = 2 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	request, err := http.NewRequestWithContext(ctx, method, "http://"+c.Endpoint.Address+path, reader)
 	if err != nil {
 		return err
@@ -66,6 +73,9 @@ func (c *Client) Call(ctx context.Context, method, path string, body, result any
 	}
 	response, err := c.http.Do(request)
 	if err != nil {
+		if path == "/api/tun" && errors.Is(err, context.DeadlineExceeded) {
+			return errors.New("TUN request timed out; use tinyrill tun status to check the result")
+		}
 		return errors.New("cannot reach the background manager; use manager start")
 	}
 	defer response.Body.Close()

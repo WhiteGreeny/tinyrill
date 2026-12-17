@@ -30,11 +30,30 @@ func TestGroupSelectUsesOriginalDestinationAndFirstMatch(t *testing.T) {
 			t.Fatalf("%s: %#v %v", test.address, decision, err)
 		}
 	}
-	if _, err := Select(group, "udp", "corp.example:443"); err == nil {
-		t.Fatal("UDP accepted")
+	if d, err := Select(group, "udp", "corp.example:443"); err != nil || d.Target != "b" {
+		t.Fatalf("UDP decision = %#v, %v", d, err)
 	}
 	if _, err := Select(group, "tcp", "[::1]:443"); err == nil {
 		t.Fatal("IPv6 accepted")
+	}
+}
+
+func TestSystemRulesUseKnownInformationOnly(t *testing.T) {
+	cfg := configs.TUN{DefaultGroup: "fallback", Rules: []configs.SystemRule{
+		{ProcessName: "editor", Ports: []int{443}, Protocol: "udp", Group: "work"},
+		{DomainSuffix: "example.org", Group: "other"},
+	}}
+	for _, tc := range []struct{ network, address, path, want string }{
+		{"udp", "test.example.org:443", "editor", "work"},
+		{"tcp", "test.example.org:443", "editor", "other"},
+		{"udp", "test.example.org:443", "", "other"},
+		{"dns", "test.example.org", "", "other"},
+		{"udp", "192.0.2.1:53", "editor", "fallback"},
+	} {
+		got, _, err := SelectSystem(cfg, tc.network, tc.address, Process{Path: tc.path})
+		if got != tc.want || err != nil {
+			t.Errorf("%+v: %s %v", tc, got, err)
+		}
 	}
 }
 
